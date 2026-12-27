@@ -18,8 +18,7 @@ A method of your own lives in a package of its own:
    │   └── encoders.py        # the encoder
    └── configurations/
        ├── __init__.py
-       ├── keys.py            # the keys, in a namespace of your own
-       └── registrations.py   # what each key builds
+       └── registrations.py   # the keys and what each one builds
 
 The registry executes only the Python files under a directory named ``configurations``.
 A registration written anywhere else never runs, so the key it declares does not exist.
@@ -62,26 +61,11 @@ The vocabulary is fitted on the training set of each split, so its size is unkno
 ``Task`` therefore calls ``load_vocabulary`` on every module that defines it, with the size and the optional GloVe matrix that ``VocabularyText`` computed.
 An encoder over pretrained features does not need this method.
 
-The keys
---------
-
-Every key the package registers is declared once, in ``keys.py``, from a ``Namespace`` of its own:
-
-.. code-block:: python
-
-   # mymodel/configurations/keys.py
-   from cinnamon.registry import Namespace
-
-   NAMESPACE = Namespace("mymodel")
-
-   MEAN_POOL = NAMESPACE.key("encoder", "mean-pool")
-   MEAN_POOL_CLASSIFIER = NAMESPACE.key("model", "classifier", "mean-pool")
-   MEAN_POOL_TASK = NAMESPACE.key("task", "toy", "mean-pool")
-
 The registrations
 -----------------
 
 A configuration holds the constructor arguments of a component, and a registration binds it to a key and a component path.
+Each module declares the keys that it registers, from a ``Namespace`` of its own, and imports the other keys from the module that registers them.
 The classifier and the task reuse the configurations of MAMKit and change one field each:
 
 .. code-block:: python
@@ -90,11 +74,16 @@ The classifier and the task reuse the configurations of MAMKit and change one fi
    from typing import List
 
    from cinnamon.configuration import Configuration, Param
-   from cinnamon.registry import RegistrationKey, register_class
+   from cinnamon.registry import Namespace, RegistrationKey, register_class
 
+   from mamkit.configurations.experiments.toy import ToyTaskConfig
    from mamkit.configurations.models import ClassifierConfig
-   from mamkit.configurations.tasks import ToyTaskConfig
-   from mymodel.configurations.keys import MEAN_POOL, MEAN_POOL_CLASSIFIER, MEAN_POOL_TASK
+
+   NAMESPACE = Namespace("mymodel")
+
+   MEAN_POOL = NAMESPACE.key("encoder", "mean-pool")
+   MEAN_POOL_CLASSIFIER = NAMESPACE.key("model", "classifier", "mean-pool")
+   MEAN_POOL_TASK = NAMESPACE.key("task", "toy", "mean-pool")
 
 
    @register_class(key=MEAN_POOL, component="mymodel.components.encoders.TextMeanPool")
@@ -130,7 +119,7 @@ The registry builds your package with MAMKit beside it:
    import mamkit
    import mymodel
    from cinnamon.registry import Registry
-   from mymodel.configurations.keys import MEAN_POOL_TASK
+   from mymodel.configurations.registrations import MEAN_POOL_TASK
 
    valid, invalid = Registry.build(
        directory=Path(mymodel.__file__).parent,
@@ -140,8 +129,68 @@ The registry builds your package with MAMKit beside it:
 
 ``directory`` is the package that runs, and ``external_directories`` are indexed so that their keys can be referenced.
 Building MAMKit alone leaves your keys absent.
-``cmn-check -dir mymodel -ext externals.json --deep`` reports unresolved keys and constructor arguments that do not match their configuration.
+``invalid`` maps each rejected key to its reason, such as a parameter that its component does not accept.
+``cmn-check -dir mymodel -ext externals.json --deep`` reports the same problems, and also the required arguments that no parameter sets.
 ``externals.json`` is a JSON list that holds the path of the MAMKit package directory.
+
+Read the context
+----------------
+
+MM-USED-fallacy can give a model the sentences before each sample.
+The batch then holds them under ``"context"``, with the layout of a sample.
+An encoder can therefore read the context as it reads the sample:
+
+.. code-block:: python
+
+   # mymodel/components/encoders.py
+   from cinnamon.registry import Registry
+
+
+   class WithContext(th.nn.Module):
+       """Encodes a sample and its context with one encoder."""
+
+       def __init__(self, encoder):
+           super().__init__()
+           self.encoder = Registry.from_keys(encoder)
+           self.output_dim = 2 * self.encoder.output_dim
+
+       def forward(self, sample: dict) -> th.Tensor:
+           vectors = [self.encoder(sample), self.encoder(sample["context"])]
+           return th.cat(vectors, dim=-1)
+
+The first sentence of a dialogue has no context.
+Its ``input_mask`` then holds only zeros.
+``masked_mean`` returns 0 for it, and every encoder of MAMKit accepts it.
+An attention layer of your own can return NaN for it, so give it at least one valid position.
+
+The registered loaders give no context, so register one that does:
+
+.. code-block:: python
+
+   # mymodel/configurations/registrations.py
+   from mamkit.configurations.loaders import MMUSEDFallacyConfig
+
+   CONTEXT_LOADER = NAMESPACE.key("loader", "afc", "context")
+   WITH_CONTEXT = NAMESPACE.key("encoder", "with-context")
+
+
+   @register_class(
+       key=CONTEXT_LOADER, component="mamkit.components.loaders.MMUSEDFallacy"
+   )
+   class ContextLoaderConfig(MMUSEDFallacyConfig):
+       task_name: str = Param("afc")
+       with_context: bool = Param(True)
+       context_window: int = Param(3)
+
+
+   @register_class(key=WITH_CONTEXT, component="mymodel.components.encoders.WithContext")
+   class WithContextConfig(Configuration):
+       encoder: RegistrationKey = Param(MEAN_POOL)
+
+A classifier with six outputs then names ``WITH_CONTEXT``, and its task names ``CONTEXT_LOADER``.
+
+Other corpora
+-------------
 
 To run the encoder on a corpus of the paper, register a task whose ``loader``, ``split``, ``text``, and ``metrics`` fields name the keys of that corpus.
 :doc:`../reference/configurations` lists them.

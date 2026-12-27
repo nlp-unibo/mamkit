@@ -5,7 +5,9 @@ A sample maps a modality to its fields::
     {"text": {"inputs": ..., "input_mask": ...},
      "audio": {"inputs": ..., "input_mask": ...}}
 
-A mask holds 1 for valid positions and 0 for padding. Every encoder exposes
+A mask holds 1 for valid positions and 0 for padding. A sample with a context
+also holds it under ``"context"``, with the layout of a sample. The mask of an
+empty context holds only 0, and every encoder accepts it. Every encoder exposes
 ``output_dim``, the width of the vector it returns. Encoders know nothing about
 pairs: ``mamkit.components.models.Classifier`` applies one encoder to each side.
 
@@ -31,14 +33,31 @@ Child = Union[RegistrationKey, th.nn.Module]
 
 
 def masked_mean(values: th.Tensor, mask: th.Tensor) -> th.Tensor:
-    """Averages ``values`` of shape [bs, T, d] over the valid positions of ``mask``."""
-    return (values * mask[:, :, None]).sum(dim=1) / mask.sum(dim=1)[:, None]
+    """Averages ``values`` of shape [bs, T, d] over the valid positions of ``mask``.
+
+    The average over no valid position is 0.
+    """
+    count = mask.sum(dim=1, keepdim=True).clamp(min=1)
+    return (values * mask[:, :, None]).sum(dim=1) / count
+
+
+def attended(mask: th.Tensor) -> th.Tensor:
+    """``mask`` with the first position of each empty row set to valid.
+
+    Attention over no valid position gives NaN in PyTorch 2.3 and in ``CSA``.
+    """
+    mask = mask.clone()
+    mask[mask.sum(dim=1) == 0, 0] = 1
+    return mask
 
 
 def lengths(fields: dict) -> Optional[th.Tensor]:
-    """The sequence lengths given by the mask in ``fields``, if it has one."""
+    """The sequence lengths given by the mask in ``fields``, if it has one.
+
+    An empty sequence counts as one position, since an LSTM reads at least one.
+    """
     mask = fields.get("input_mask")
-    return None if mask is None else mask.sum(dim=1).long()
+    return None if mask is None else mask.sum(dim=1).long().clamp(min=1)
 
 
 class TextBiLSTM(th.nn.Module):
@@ -168,7 +187,9 @@ class AudioTransformer(th.nn.Module):
         audio = sample["audio"]
         mask = audio["input_mask"]
         features = self.pos_encoder(audio["inputs"])
-        output = self.encoder(features, src_key_padding_mask=~mask.to(th.bool))
+        output = self.encoder(
+            features, src_key_padding_mask=~attended(mask).to(th.bool)
+        )
         output = self.layer_norm(features + self.dropout(output))
         return masked_mean(output, mask)
 
@@ -208,7 +229,9 @@ class CSA(th.nn.Module):
         tokens = self.text_dropout(text["inputs"])
         frames = self.positional_encoder(audio["inputs"])
         output = self.transformer(
-            th.cat((tokens, frames), dim=1), text["input_mask"], audio["input_mask"]
+            th.cat((tokens, frames), dim=1),
+            attended(text["input_mask"]),
+            attended(audio["input_mask"]),
         )
         mask = th.cat((text["input_mask"], audio["input_mask"].float()), dim=1)
         return masked_mean(self.audio_dropout(output), mask)
@@ -270,10 +293,10 @@ class MulTA(th.nn.Module):
         # Text queries attend to audio, and audio queries attend to text.
         text_out = text
         for block in self.text_crossmodal_blocks:
-            text_out = block(text_out, audio, audio_mask)
+            text_out = block(text_out, audio, attended(audio_mask))
         audio_out = audio
         for block in self.audio_crossmodal_blocks:
-            audio_out = block(audio_out, text, text_mask)
+            audio_out = block(audio_out, text, attended(text_mask))
 
         return th.cat(
             (masked_mean(text_out, text_mask), masked_mean(audio_out, audio_mask)),

@@ -130,6 +130,8 @@ CASES = {
 def rename(state: dict, rules: list) -> dict:
     renamed = {}
     for key, value in state.items():
+        # The removed layer normalization of CSA named its parameters differently.
+        key = key.replace(".gamma", ".weight").replace(".beta", ".bias")
         for old, new in rules + [("head.", "head."), ("", "encoder.")]:
             if key.startswith(old):
                 renamed[new + key[len(old) :]] = value
@@ -197,6 +199,30 @@ def test_padding_does_not_change_logits(name):
             fields["inputs"][fields["input_mask"] == 0] = 7
     with th.no_grad():
         th.testing.assert_close(model(noisy), model(batch))
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_an_empty_context_gives_finite_logits_and_gradients(name):
+    # An encoder can read a context as a sample, and a context can be empty.
+    model, batch, _ = build(name)
+    for sample in samples(batch):
+        for kind, fields in sample.items():
+            mask = fields.setdefault("input_mask", MASKS[kind]).clone()
+            mask[1] = 0
+            fields["input_mask"] = mask
+            fields["inputs"] = fields["inputs"].clone()
+            fields["inputs"][1] = 0
+    logits = model.train()(batch)
+    assert logits.isfinite().all()
+    logits.sum().backward()
+    gradients = [p.grad for p in model.parameters() if p.grad is not None]
+    assert gradients
+    assert all(gradient.isfinite().all() for gradient in gradients)
+
+
+def test_the_mean_over_no_valid_position_is_zero():
+    values, mask = th.ones(2, 3, 4), th.tensor([[1.0, 1.0, 0.0], [0.0, 0.0, 0.0]])
+    assert encoders.masked_mean(values, mask).tolist() == [[1.0] * 4, [0.0] * 4]
 
 
 # The dropout that must drop all text features in each model.

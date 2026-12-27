@@ -35,7 +35,7 @@ It names a corpus, a split strategy, a featurizer per modality, a model, its met
 
 .. code-block:: python
 
-   from mamkit.configurations.keys import TOY_TASK
+   from mamkit.configurations.experiments.toy import TOY_TASK
 
    task = Registry.from_key(TOY_TASK, save_path="results", seeds=[0, 1])
    results = task.run()
@@ -50,10 +50,12 @@ It then scores the best checkpoint on the validation and test sets.
 .. code-block:: python
 
    >>> results["test"]["f1"]
-   {'per_seed_mean': [1.0, 1.0], 'per_seed_std': [0.0, 0.0], 'mean': 1.0, 'std': 0.0}
+   {'per_seed_mean': [1.0, 1.0], 'per_seed_std': [0.0, 0.0], 'mean': 1.0, 'std': 0.0,
+    'per_seed_pooled': [1.0, 1.0], 'pooled_mean': 1.0, 'pooled_std': 0.0}
 
 ``per_seed_mean`` and ``per_seed_std`` summarize the splits of each seed.
 ``mean`` and ``std`` summarize the per-seed means.
+The pooled scores read the predictions of all the splits of a seed together, so they equal the others for a single split.
 The toy corpus marks each label with a cue word, so a perfect score only shows that the run holds together.
 
 The same results are written to disk under ``save_path``:
@@ -61,10 +63,18 @@ The same results are written to disk under ``save_path``:
 .. code-block:: text
 
    results/
+   ├── predictions.csv
    ├── results.json
-   └── checkpoints/
-       ├── epoch=9-step=150.ckpt
-       └── epoch=9-step=150-v1.ckpt
+   ├── runs.json
+   ├── seed-0_split-0/
+   │   └── best.ckpt
+   └── seed-1_split-0/
+       └── best.ckpt
+
+``predictions.csv`` holds the predicted class of every sample, and ``runs.json`` the state of each finished split.
+``save_path`` is the folder of the run.
+If the run stops early, run the task again with the same ``save_path``, and it trains only the missing splits.
+To train again with other values, choose another ``save_path`` or delete ``runs.json``.
 
 3. Run an experiment of the paper
 ---------------------------------

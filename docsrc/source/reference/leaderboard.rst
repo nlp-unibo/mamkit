@@ -2,6 +2,15 @@ Leaderboard
 ===========
 
 The values below are the test scores reported in the MAMKit paper, as the mean and the standard deviation.
+The paper names them macro F1 for every corpus except UKDebates, which reports the F1 of the claim class.
+However, the demos of version 0.1 computed micro F1 for MM-USED and MM-USED-fallacy (`#4 <https://github.com/nlp-unibo/mamkit/issues/4>`_).
+Micro F1 equals accuracy on these tasks, so read the MM-USED and MM-USED-fallacy columns as accuracies until they are run again.
+For comparison, a model that always predicts the majority class reaches an accuracy of .807 on the MM-USED ASD test set.
+The registered experiments report macro F1, so their scores are not comparable with these columns.
+
+The values also predate the corrections of version 0.2.0 and later, such as the audio masks and the M-Arg clips.
+The M-Arg folds and the MM-USED-fallacy folds have also been replaced.
+A new run can therefore give different values, and :doc:`../project/changelog` lists the changes.
 
 The tasks are argumentative sentence detection (ASD), argumentative relation classification (ARC), argumentative component classification (ACC), and argumentative fallacy classification (AFC).
 
@@ -125,9 +134,9 @@ The tasks are argumentative sentence detection (ASD), argumentative relation cla
      - **.667** :sub:`± .000`
      - .526\ :sub:`± .174`
    * - MM-BERT w/ Wav2Vec2
-     - **662** :sub:`± .004`
+     - **.662** :sub:`± .004`
      - .153\ :sub:`± .017`
-     - **841** :sub:`± .005`
+     - **.841** :sub:`± .005`
      - .677\ :sub:`± .003`
      - .561\ :sub:`± .114`
    * - MM-BERT w/ HuBERT
@@ -158,7 +167,7 @@ The tasks are argumentative sentence detection (ASD), argumentative relation cla
      - **.687** :sub:`± .010`
      - .165\ :sub:`± .018`
      - **.837** :sub:`± .009`
-     - **678** :sub:`± .003`
+     - **.678** :sub:`± .003`
      - **.624** :sub:`± .074`
    * - CSA w/ Wav2Vec2
      - **.663** :sub:`± .014`

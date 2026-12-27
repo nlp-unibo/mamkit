@@ -63,7 +63,8 @@ The two sides are named ``a`` and ``b`` throughout, in the datasets, the batches
 Context
 -------
 
-MM-USED-fallacy can attach the previous sentences of a dialogue to each sample as context.
+MM-USED-fallacy can give the previous sentences of a dialogue to the model, as the context of each sample.
 The ``with_context`` and ``context_window`` parameters of its loader control this.
-The registered models do not read the context.
+The batch then holds the context under ``"context"``, with the layout of a sample.
+The registered models do not read it, and :doc:`../tutorials/custom-model` writes one that does.
 ``VocabularyText`` counts the context texts when it fits its vocabulary, so the context can still add words to it.

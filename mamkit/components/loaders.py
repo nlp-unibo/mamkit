@@ -6,38 +6,38 @@ strategies in ``mamkit.components.splits`` choose the subsets.
 """
 
 import logging
-import re
 import shutil
 import tarfile
-import zipfile
 from functools import cached_property
 from itertools import chain
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Dict, Optional, Tuple
 
-import nltk
 import numpy as np
 import pandas as pd
 from pydub import AudioSegment
 from tqdm import tqdm
 
-from mamkit.components.datasets import MAMDataset
-from mamkit.utility.data import download, youtube_download
-
-#: The modalities each input mode reads.
-MODALITIES = {
-    "text-only": ("text",),
-    "audio-only": ("audio",),
-    "text-audio": ("text", "audio"),
-}
+from mamkit.components.datasets import MAMDataset, map_sides, sides
+from mamkit.utility.data import (
+    build_once,
+    download,
+    export_clip,
+    extract_zip,
+    trimmed_recording,
+    youtube_download,
+)
 
 
 class Loader:
     """Shared fields and the conversion from table rows to a ``MAMDataset``.
 
-    A subclass sets ``folder_name`` and ``tasks``, and its ``columns`` method
-    names the table columns of each modality, of their context, and of the
-    label.
+    A subclass sets ``folder_name`` and ``tasks``. Its ``rows`` method builds the
+    table, and its ``columns`` method names the table columns of each modality,
+    of their context, and of the label.
+
+    Some corpora annotate one utterance more than once. ``data`` keeps the first
+    annotation of each utterance, or all of them without ``drop_duplicates``.
     """
 
     folder_name: str
@@ -48,19 +48,27 @@ class Loader:
         task_name: str,
         input_mode: str,
         base_data_path: Optional[str] = None,
+        drop_duplicates: bool = True,
     ):
         if task_name not in self.tasks:
             raise ValueError(f"{type(self).__name__} supports tasks {self.tasks}")
-        if input_mode not in MODALITIES:
-            raise ValueError(f"Input mode must be one of {list(MODALITIES)}")
+        modalities = {
+            "text-only": ("text",),
+            "audio-only": ("audio",),
+            "text-audio": ("text", "audio"),
+        }
+        if input_mode not in modalities:
+            raise ValueError(f"Input mode must be one of {list(modalities)}")
         self.task_name = task_name
         self.input_mode = input_mode
+        self.modalities = modalities[input_mode]
+        self.drop_duplicates = drop_duplicates
         base = Path.cwd() if base_data_path is None else Path(base_data_path)
         self.data_path = base.joinpath(self.folder_name).resolve()
 
     @property
     def needs_audio(self) -> bool:
-        return "audio" in MODALITIES[self.input_mode]
+        return "audio" in self.modalities
 
     def columns(self) -> Dict:
         """``{"inputs": ..., "context": ..., "label": ...}`` column names.
@@ -70,44 +78,64 @@ class Loader:
         """
         raise NotImplementedError
 
-    @property
-    def data(self) -> pd.DataFrame:
+    def rows(self) -> pd.DataFrame:
+        """One row per annotation, including the repeated ones."""
         raise NotImplementedError
 
+    @cached_property
+    def data(self) -> pd.DataFrame:
+        """One row per sample.
+
+        An utterance is identified by its clips, or by its text in a corpus
+        without audio. Two utterances with the same words are not duplicates.
+        """
+        rows = self.rows()
+        if not self.drop_duplicates:
+            return rows
+        names = [
+            side.get("audio", side.get("text"))
+            for side in sides(self.columns()["inputs"])
+        ]
+        return rows[~rows[names].astype(str).duplicated()].reset_index(drop=True)
+
     def dataset(self, df: pd.DataFrame) -> MAMDataset:
+        """The rows ``df`` of ``data`` as a dataset for the input mode."""
         columns = self.columns()
-        modalities = MODALITIES[self.input_mode]
 
         def pick(names: Dict) -> Dict:
-            if "a" in names:
-                return {side: pick(names[side]) for side in ("a", "b")}
             return {
                 modality: list(df[column])
                 for modality, column in names.items()
-                if modality in modalities
+                if modality in self.modalities
             }
 
         context = columns["context"]
         return MAMDataset(
-            inputs=pick(columns["inputs"]),
+            inputs=map_sides(pick, columns["inputs"]),
             labels=list(df[columns["label"]]),
-            context=pick(context) if context is not None else None,
+            context=map_sides(pick, context) if context is not None else None,
+            rows=list(df.index),
         )
 
 
-def build_once(path: Path, build: Callable[[Path], None]):
-    """Runs ``build`` on a ``.part`` sibling of ``path``, then renames it to ``path``.
+class DownloadedLoader(Loader):
+    """A loader that downloads its corpus on first use.
 
-    ``path`` exists only after a complete build, so the next run retries a build
-    that failed. The sibling keeps what the failed build wrote, so that steps
-    which skip existing files can resume.
+    A subclass sets ``archive_url``, the address of a zip archive. The argument
+    of the same name replaces it, for example with a mirror.
     """
-    if path.exists():
-        return
-    partial = path.with_name(path.name + ".part")
-    partial.mkdir(parents=True, exist_ok=True)
-    build(partial)
-    partial.rename(path)
+
+    archive_url: str
+
+    def __init__(self, *args, archive_url: Optional[str] = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if archive_url is not None:
+            self.archive_url = archive_url
+        build_once(self.data_path, self.download)
+
+    def download(self, target: Path):
+        """Writes the corpus into the folder ``target``."""
+        extract_zip(self.archive_url, target)
 
 
 def window_start(position: int, window: int) -> int:
@@ -115,54 +143,7 @@ def window_start(position: int, window: int) -> int:
     return 0 if window < 0 else max(position - window, 0)
 
 
-def split_sentences(text: str):
-    """Splits ``text`` into sentences, downloading the NLTK model on first use."""
-    try:
-        nltk.data.find("tokenizers/punkt_tab")
-    except LookupError:
-        nltk.download("punkt_tab", quiet=True)
-    return nltk.sent_tokenize(text)
-
-
-def extract_zip(url: str, data_path: Path):
-    """Downloads a zip archive into ``data_path`` and extracts it there."""
-    logging.info(f"Downloading {url}...")
-    data_path.mkdir(parents=True, exist_ok=True)
-    archive = data_path.joinpath("data.zip")
-    download(url=url, file_path=archive)
-    with zipfile.ZipFile(archive) as files:
-        files.extractall(data_path)
-    archive.unlink()
-
-
-def write_csv(df: pd.DataFrame, path: Path):
-    """Writes ``df`` to ``path`` only when complete, through a ``.part`` file."""
-    partial = path.with_name(path.name + ".part")
-    df.to_csv(partial, index=False)
-    partial.replace(path)
-
-
-def trimmed_recording(dialogue_id: str, audio_path: Path, links: pd.DataFrame):
-    """The full debate recording without the trimmed start and end."""
-    recording = AudioSegment.from_file(
-        audio_path.joinpath(dialogue_id, "full_audio.wav")
-    )
-    row = links[links.id == dialogue_id]
-    start = row["startMin"].values[0] * 60 + row["startSec"].values[0]
-    end = row["endMin"].values[0] * 60 + row["endSec"].values[0]
-    # A zero end trim keeps the end, since recording[start:-0] is empty.
-    return recording[start * 1000 : -end * 1000 if end > 0 else None]
-
-
-def export_clip(recording, path: Path, start: float, end: float, sample_rate: int):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        return
-    clip = recording[start * 1000 : end * 1000]
-    clip.set_frame_rate(sample_rate).set_channels(1).export(path, format="wav")
-
-
-class UKDebates(Loader):
+class UKDebates(DownloadedLoader):
     """UKDebates, from Lippi and Torroni, AAAI 2016.
 
     Argument Mining from Speech: Detecting Claims in Political Debates.
@@ -172,17 +153,6 @@ class UKDebates(Loader):
     tasks = ("asd",)
     archive_url = "http://argumentationmining.disi.unibo.it/dataset_aaai2016.tgz"
     speakers = ("Miliband", "Clegg", "Cameron")
-
-    def __init__(
-        self,
-        task_name: str,
-        input_mode: str,
-        base_data_path: Optional[str] = None,
-    ):
-        super().__init__(task_name, input_mode, base_data_path)
-        self.audio_path = self.data_path.joinpath("dataset", "audio")
-        # The archive holds text and audio together.
-        build_once(self.data_path, self.download)
 
     def download(self, target: Path):
         logging.info(f"Downloading {self.folder_name} data...")
@@ -203,52 +173,42 @@ class UKDebates(Loader):
             "label": "labels",
         }
 
-    @cached_property
-    def data(self) -> pd.DataFrame:
+    def rows(self) -> pd.DataFrame:
         rows = []
+        folder = self.data_path.joinpath("dataset")
         for speaker in self.speakers:
-            folder = self.data_path.joinpath("dataset")
-            texts = folder.joinpath(f"{speaker}.txt").read_text().splitlines(True)
-            labels = folder.joinpath(f"{speaker}Labels.txt").read_text().splitlines()
+            texts = (
+                folder.joinpath(f"{speaker}.txt").read_text("utf-8").splitlines(True)
+            )
+            labels = folder.joinpath(f"{speaker}Labels.txt").read_text("utf-8")
+            labels = labels.splitlines()
             for index, (text, label) in enumerate(zip(texts, labels)):
                 rows.append(
                     {
                         "texts": " ".join(text.split(" ")[1:]),
-                        "audio": self.audio_path.joinpath(speaker, f"{index + 1}.wav"),
+                        "audio": folder.joinpath("audio", speaker, f"{index + 1}.wav"),
                         "labels": 1 if label.strip() == "C" else 0,
                     }
                 )
         return pd.DataFrame(rows)
 
 
-class MMUSED(Loader):
-    """MM-USED, from Mancini et al., ArgMining 2022.
+class USDebates(DownloadedLoader):
+    """The construction that MM-USED and MM-USED-fallacy share.
 
-    Multimodal Argument Mining: A Case Study in Political Debates.
+    The archive holds a table of sentences and the links of the debate videos.
+    An input mode that reads audio also downloads the recordings and cuts one
+    clip per sentence. ``parts`` lists the column prefixes that hold sentences.
     """
 
-    folder_name = "MMUSED"
-    tasks = ("asd", "acc")
-    # Zenodo answers 403 for record archives, so the loaders fetch the file.
-    archive_url = "https://zenodo.org/api/records/14938592/files/MMUSED.zip/content"
+    parts: tuple
 
-    def __init__(
-        self,
-        task_name: str,
-        input_mode: str,
-        base_data_path: Optional[str] = None,
-        sample_rate: int = 16000,
-    ):
-        super().__init__(task_name, input_mode, base_data_path)
-        self.sample_rate = sample_rate
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.audio_path = self.data_path.joinpath("audio_recordings")
         self.clips_path = self.data_path.joinpath("audio_clips")
         self.dataset_path = self.data_path.joinpath("dataset.pkl")
 
-        build_once(
-            self.data_path,
-            lambda target: extract_zip(self.archive_url, target),
-        )
         if self.needs_audio:
             build_once(self.clips_path, self.build_clips)
 
@@ -264,14 +224,35 @@ class MMUSED(Loader):
         for dialogue_id in tqdm(sorted(set(df.dialogue_id)), desc="Building clips"):
             recording = trimmed_recording(dialogue_id, self.audio_path, links)
             for _, row in df[df.dialogue_id == dialogue_id].iterrows():
-                for index, start, end in zip(
-                    row["speech_indexes"],
-                    row["speech_start_time"],
-                    row["speech_end_time"],
-                ):
-                    path = target.joinpath(dialogue_id, f"{index}.wav")
-                    export_clip(recording, path, start, end, self.sample_rate)
+                for part in self.parts:
+                    for index, start, end in zip(
+                        row[f"{part}_indexes"],
+                        row[f"{part}_start_time"],
+                        row[f"{part}_end_time"],
+                    ):
+                        path = target.joinpath(dialogue_id, f"{index}.wav")
+                        export_clip(recording, path, start, end)
         shutil.rmtree(self.audio_path)
+
+    def clip_paths(self, df: pd.DataFrame, part: str) -> list:
+        """The clips of the sentences that each row of ``df`` holds in ``part``."""
+        return [
+            [self.clips_path.joinpath(dialogue, f"{index}.wav") for index in indexes]
+            for dialogue, indexes in zip(df.dialogue_id, df[f"{part}_indexes"])
+        ]
+
+
+class MMUSED(USDebates):
+    """MM-USED, from Mancini et al., ArgMining 2022.
+
+    Multimodal Argument Mining: A Case Study in Political Debates.
+    """
+
+    folder_name = "MMUSED"
+    tasks = ("asd", "acc")
+    parts = ("speech",)
+    # Zenodo answers 403 for record archives, so the loaders fetch the file.
+    archive_url = "https://zenodo.org/api/records/14938592/files/MMUSED.zip/content"
 
     def columns(self):
         return {
@@ -280,16 +261,9 @@ class MMUSED(Loader):
             "label": "component",
         }
 
-    @cached_property
-    def data(self) -> pd.DataFrame:
+    def rows(self) -> pd.DataFrame:
         df = pd.read_pickle(self.dataset_path)
-        df["speech_paths"] = [
-            [
-                self.clips_path.joinpath(row["dialogue_id"], f"{index}.wav")
-                for index in row["speech_indexes"]
-            ]
-            for _, row in df.iterrows()
-        ]
+        df["speech_paths"] = self.clip_paths(df, "speech")
 
         if self.task_name == "acc":
             df = df[df.component.isin(["Premise", "Claim"])].copy()
@@ -299,76 +273,40 @@ class MMUSED(Loader):
         return df
 
 
-FALLACIES = (
-    "AppealtoEmotion",
-    "AppealtoAuthority",
-    "AdHominem",
-    "FalseCause",
-    "Slipperyslope",
-    "Slogans",
-)
-
-
-class MMUSEDFallacy(Loader):
+class MMUSEDFallacy(USDebates):
     """MM-USED-fallacy, from Mancini et al., EACL 2024.
 
     Multimodal Fallacy Classification in Political Debates. The ``afc`` task
     classifies fallacious snippets, and the ``afd`` task detects fallacious
     sentences. With ``with_context``, each input carries up to
     ``context_window`` previous sentences of its dialogue as context.
+
+    The two dialogues of the MM-ArgFallacy 2025 test set also list snippets
+    without a fallacy. ``afc`` leaves them out, and ``afd`` labels them 0.
     """
 
     folder_name = "MMUSED-fallacy"
     tasks = ("afc", "afd")
+    parts = ("dialogue", "snippet")
     archive_url = (
         "https://zenodo.org/api/records/17143462/files/MMUSED-fallacy.zip/content"
     )
+    #: The fallacy categories, in the order of their class indices.
+    fallacies = (
+        "AppealtoEmotion",
+        "AppealtoAuthority",
+        "AdHominem",
+        "FalseCause",
+        "Slipperyslope",
+        "Slogans",
+    )
 
     def __init__(
-        self,
-        task_name: str,
-        input_mode: str,
-        base_data_path: Optional[str] = None,
-        with_context: bool = False,
-        context_window: int = 3,
-        sample_rate: int = 16000,
+        self, *args, with_context: bool = False, context_window: int = 3, **kwargs
     ):
-        super().__init__(task_name, input_mode, base_data_path)
+        super().__init__(*args, **kwargs)
         self.with_context = with_context
         self.context_window = context_window
-        self.sample_rate = sample_rate
-        self.audio_path = self.data_path.joinpath("audio_recordings")
-        self.clips_path = self.data_path.joinpath("audio_clips")
-        self.dataset_path = self.data_path.joinpath("dataset.pkl")
-
-        build_once(
-            self.data_path,
-            lambda target: extract_zip(self.archive_url, target),
-        )
-        if self.needs_audio:
-            build_once(self.clips_path, self.build_clips)
-
-    def build_clips(self, target: Path):
-        """Downloads the debate recordings and cuts one clip per sentence."""
-        links = pd.read_csv(self.data_path.joinpath("download_links.csv"), sep=";")
-        youtube_download(
-            save_path=self.audio_path,
-            debate_ids=links.id.values,
-            debate_urls=links.link.values,
-        )
-        df = pd.read_pickle(self.dataset_path)
-        for dialogue_id in tqdm(sorted(set(df.dialogue_id)), desc="Building clips"):
-            recording = trimmed_recording(dialogue_id, self.audio_path, links)
-            for _, row in df[df.dialogue_id == dialogue_id].iterrows():
-                for part in ("dialogue", "snippet"):
-                    for index, start, end in zip(
-                        row[f"{part}_indexes"],
-                        row[f"{part}_start_time"],
-                        row[f"{part}_end_time"],
-                    ):
-                        path = target.joinpath(dialogue_id, f"{index}.wav")
-                        export_clip(recording, path, start, end, self.sample_rate)
-        shutil.rmtree(self.audio_path)
 
     def columns(self):
         if self.task_name == "afc":
@@ -385,29 +323,15 @@ class MMUSEDFallacy(Loader):
             "label": label,
         }
 
-    def clip_paths(self, row: pd.Series, part: str):
-        return [
-            self.clips_path.joinpath(row["dialogue_id"], f"{index}.wav")
-            for index in row[f"{part}_indexes"]
-        ]
-
-    @cached_property
-    def data(self) -> pd.DataFrame:
+    def rows(self) -> pd.DataFrame:
         df = pd.read_pickle(self.dataset_path)
-        df["dialogue_paths"] = [
-            self.clip_paths(row, "dialogue") for _, row in df.iterrows()
-        ]
-        df["snippet_paths"] = [
-            self.clip_paths(row, "snippet") for _, row in df.iterrows()
-        ]
-        if self.task_name == "afc":
-            df = self.afc_data(df)
-            df["fallacy"] = df.fallacy.map(FALLACIES.index)
-            return df
-        return self.afd_data(df)
+        return self.afc_data(df) if self.task_name == "afc" else self.afd_data(df)
 
     def afc_data(self, df: pd.DataFrame) -> pd.DataFrame:
-        """One row per snippet, with the dialogue sentences before it as context."""
+        """One row per fallacy, with the dialogue sentences before it as context."""
+        df = df[df.fallacy.notna()].copy()
+        df["dialogue_paths"] = self.clip_paths(df, "dialogue")
+        df["snippet_paths"] = self.clip_paths(df, "snippet")
         rows = []
         for _, row in df.iterrows():
             start = min(row["snippet_indexes"])
@@ -429,58 +353,61 @@ class MMUSEDFallacy(Loader):
                     "snippet_sentences": row["snippet_sentences"],
                     "snippet": row["snippet"],
                     "snippet_paths": row["snippet_paths"],
-                    "fallacy": row["fallacy"],
+                    "fallacy": self.fallacies.index(row["fallacy"]),
                 }
             )
         return pd.DataFrame(rows)
 
     def afd_data(self, df: pd.DataFrame) -> pd.DataFrame:
-        """One row per dialogue sentence, labelled 1 when a snippet holds it."""
+        """One row per dialogue sentence, labelled 1 when a fallacy holds it."""
         rows = []
-        for dialogue_id in tqdm(np.unique(df.dialogue_id.values), desc="Building AFD"):
-            dialogue_df = df.loc[df.dialogue_id == dialogue_id]
-            snippet_indexes = set(chain(*dialogue_df.snippet_indexes))
-            dialogue_sentences = [
-                (index, sentence, 0)
+        for dialogue_id, dialogue in df.groupby("dialogue_id"):
+            sentences = {
+                index: sentence
+                for part in self.parts
                 for index, sentence in zip(
-                    chain(*dialogue_df.dialogue_indexes),
-                    chain(*dialogue_df.dialogue_sentences),
+                    chain(*dialogue[f"{part}_indexes"]),
+                    chain(*dialogue[f"{part}_sentences"]),
                 )
-                if index not in snippet_indexes
-            ]
-            # Every sentence of a snippet carries the label of its snippet.
-            snippet_sentences = [
-                (index, sentence, 1 if row["fallacy"] is not None else 0)
-                for _, row in dialogue_df.iterrows()
-                for index, sentence in zip(
-                    row["snippet_indexes"], row["snippet_sentences"]
-                )
-            ]
-            sentences = sorted(
-                set(dialogue_sentences + snippet_sentences), key=lambda item: item[0]
-            )
-            for position, (index, sentence, label) in enumerate(sentences):
-                past = sentences[window_start(position, self.context_window) : position]
+            }
+            fallacious = set(chain(*dialogue[dialogue.fallacy.notna()].snippet_indexes))
+            indexes = sorted(sentences)
+            for position, index in enumerate(indexes):
+                past = indexes[window_start(position, self.context_window) : position]
+                folder = self.clips_path.joinpath(dialogue_id)
                 rows.append(
                     {
-                        "context_paths": [
-                            self.clips_path.joinpath(dialogue_id, f"{item[0]}.wav")
-                            for item in past
-                        ],
-                        "context": " ".join(item[1] for item in past),
-                        "sentence": sentence,
-                        "sentence_path": self.clips_path.joinpath(
-                            dialogue_id, f"{index}.wav"
-                        ),
-                        "label": label,
+                        "context_paths": [folder.joinpath(f"{i}.wav") for i in past],
+                        "context": " ".join(sentences[i] for i in past),
+                        "sentence": sentences[index],
+                        "sentence_path": folder.joinpath(f"{index}.wav"),
+                        "label": int(index in fallacious),
                         "dialogue_id": dialogue_id,
-                        "filename": dialogue_df.filename.values[0],
+                        "filename": dialogue.filename.values[0],
                     }
                 )
         return pd.DataFrame(rows)
 
 
-class MArg(Loader):
+def pair_clips(pair_id: str) -> Tuple[str, str]:
+    """The clip names of the two sentences that an M-Arg ``pair_id`` names.
+
+    ``n160434b07p3539`` holds the debate 16, the sentence 0434 in the middle of
+    the annotated context, and the last two digits of both sentences, which lie
+    within a few sentences of the middle one. The clips are ``a160435`` and
+    ``a160439``.
+    """
+    middle = int(pair_id[3:7])
+
+    def clip(digits: str) -> str:
+        # The closest sentence to the middle one that ends with these digits.
+        offset = (int(digits) - middle + 50) % 100 - 50
+        return f"a{pair_id[1:3]}{middle + offset:04d}"
+
+    return clip(pair_id[-4:-2]), clip(pair_id[-2:])
+
+
+class MArg(DownloadedLoader):
     """M-Arg, from Mestre et al., ArgMining 2021.
 
     M-Arg: Multimodal Argument Mining Dataset for Political Debates with Audio
@@ -488,9 +415,8 @@ class MArg(Loader):
     confidence reaches ``confidence``.
 
     Each clip spans its sentence and up to ``clip_buffer`` seconds before and
-    after it, at ``sample_rate``, or at the rate of the recording when
-    ``sample_rate`` is ``None``. The clips, the feature table, and the pairs
-    of each clip setting are built once in a folder of their own.
+    after it, at the rate of the recording. The clips of each buffer are cut
+    once, in a folder of their own, for an input mode that reads audio.
     """
 
     folder_name = "MArg"
@@ -499,100 +425,54 @@ class MArg(Loader):
         "https://zenodo.org/api/records/5653504/files/"
         "rafamestre/m-arg_multimodal-argumentation-dataset-v1.0.0.zip/content"
     )
+    #: The relations, in the order of their class indices.
     relations = ("neither", "support", "attack")
-    speakers_map = {
-        "Chris Wallace": "Chris Wallace",
-        "Vice President Joe Biden": "Joe Biden",
-        "President Donald J. Trump": "Donald Trump",
-        "Chris Wallace:": "Chris Wallace",
-        "Kristen Welker": "Kristen Welker",
-        "Donald Trump": "Donald Trump",
-        "Joe Biden": "Joe Biden",
-        "George Stephanopoulos": "George Stephanopoulos",
-        "Nicholas Fed": "Audience Member 1",
-        "Kelly Lee": "Audience Member 2",
-        "Anthony Archer": "Audience Member 3",
-        "Voice Over": "Voice Over",
-        "Cedric Humphrey": "Audience Member 4",
-        "George Stephanopoulus": "George Stephanopoulos",
-        "Angelia Politarhos": "Audience Member 5",
-        "Speaker 1": "Voice Over",
-        "Nathan Osburn": "Audience Member 6",
-        "Andrew Lewis": "Audience Member 7",
-        "Speaker 2": "Voice Over",
-        "Michele Ellison": "Audience Member 8",
-        "Mark Hoffman": "Audience Member 9",
-        "Mieke Haeck": "Audience Member 10",
-        "Speaker 3": "Voice Over",
-        "Keenan Wilson": "Audience Member 11",
-        "Savannah Guthrie": "Savannah Guthrie",
-        "President Trump": "Donald Trump",
-        "Jacqueline Lugo": "Audience Member 12",
-        "Barbara Peña": "Audience Member 13",
-        "Isabella Peña": "Audience Member 14",
-        "Savannah": "Savannah Guthrie",
-        "Cristy Montesinos Alonso": "Audience Member 15",
-        "Adam Schucher": "Audience Member 16",
-        "Moriah Geene": "Audience Member 17",
-        "Cindy Velez": "Audience Member 18",
-        "Paulette Dale": "Audience Member 19",
-        "Susan Page": "Susan Page",
-        "Kamala Harris": "Kamala Harris",
-        "Mike Pence": "Mike Pence",
-        "Kamala Harris ": "Kamala Harris",
-    }
-    debate_id_map = {
-        "us_election_2020_1st_presidential_debate_part1_timestamp.csv": "00",
-        "us_election_2020_1st_presidential_debate_part2_timestamp.csv": "01",
-        "us_election_2020_2nd_presidential_debate_part1_timestamp.csv": "02",
-        "us_election_2020_2nd_presidential_debate_part2_timestamp.csv": "03",
-        "us_election_2020_biden_town_hall_part1_timestamp.csv": "04",
-        "us_election_2020_biden_town_hall_part2_timestamp.csv": "05",
-        "us_election_2020_biden_town_hall_part3_timestamp.csv": "06",
-        "us_election_2020_biden_town_hall_part4_timestamp.csv": "07",
-        "us_election_2020_biden_town_hall_part5_timestamp.csv": "08",
-        "us_election_2020_biden_town_hall_part6_timestamp.csv": "09",
-        "us_election_2020_biden_town_hall_part7_timestamp.csv": "10",
-        "us_election_2020_trump_town_hall_1_timestamp.csv": "11",
-        "us_election_2020_trump_town_hall_2_timestamp.csv": "12",
-        "us_election_2020_trump_town_hall_3_timestamp.csv": "13",
-        "us_election_2020_trump_town_hall_4_timestamp.csv": "14",
-        "us_election_2020_vice_presidential_debate_1_timestamp.csv": "15",
-        "us_election_2020_vice_presidential_debate_2_timestamp.csv": "16",
-    }
 
     def __init__(
         self,
-        task_name: str,
-        input_mode: str,
+        *args,
         confidence: float,
-        base_data_path: Optional[str] = None,
         clip_buffer: float = 2.0,
-        sample_rate: Optional[int] = None,
+        **kwargs,
     ):
-        super().__init__(task_name, input_mode, base_data_path)
         if confidence not in (0.85, 1.0):
             raise ValueError("MArg confidence must be 0.85 or 1.0")
+        super().__init__(*args, **kwargs)
         self.confidence = confidence
         self.clip_buffer = clip_buffer
-        self.sample_rate = sample_rate
-        self.aggregated_path = self.data_path.joinpath(
-            "annotated dataset", "aggregated_dataset.csv"
-        )
-        # The archive ships a feature table of its own, which the build leaves.
-        self.build_path = self.data_path.joinpath(
-            f"clips_buffer-{clip_buffer:g}_rate-{sample_rate or 'source'}"
-        )
-        self.feature_path = self.build_path.joinpath("features.csv")
-        self.final_path = self.build_path.joinpath(
-            f"final_dataset_{self.confidence:.2f}.csv"
-        )
-        self.audio_path = self.build_path.joinpath("audio")
-        self.speakers_to_id = {"error": "error"}
+        self.clips_path = self.data_path.joinpath(f"audio_clips_buffer-{clip_buffer:g}")
 
-        build_once(self.data_path, self.download)
-        if not self.final_path.exists():
-            self.build()
+        if self.needs_audio:
+            build_once(self.clips_path, self.build_clips)
+
+    def download(self, target: Path):
+        super().download(target)
+        # The archive holds one folder, named after its commit.
+        [source] = target.glob("*m-arg_multimodal-argumentation-dataset*")
+        shutil.copytree(source, target, dirs_exist_ok=True)
+        shutil.rmtree(source)
+
+    def build_clips(self, target: Path):
+        """Cuts one clip per sentence that the timestamp files list.
+
+        A clip name such as ``a160434`` holds the position of the timestamp file
+        in alphabetical order and the position of the sentence in that file.
+        """
+        folder = self.data_path.joinpath("data")
+        files = sorted(folder.joinpath("timestamps").glob("*_timestamp.csv"))
+        for debate, path in enumerate(tqdm(files, desc="Building clips")):
+            name = path.name.replace("_timestamp.csv", ".mp3")
+            recording = AudioSegment.from_mp3(folder.joinpath("split audio", name))
+            df = pd.read_csv(path, header=None, names=["id", "start", "end", "text"])
+            for index, row in enumerate(df.itertuples()):
+                # A sentence that starts within the buffer keeps its own start.
+                early = row.start < self.clip_buffer
+                export_clip(
+                    recording,
+                    target.joinpath(f"a{debate:02d}{index:04d}.wav"),
+                    row.start if early else row.start - self.clip_buffer,
+                    row.end + self.clip_buffer,
+                )
 
     def columns(self):
         return {
@@ -604,145 +484,27 @@ class MArg(Loader):
             "label": "relation",
         }
 
-    @cached_property
-    def data(self) -> pd.DataFrame:
-        df = pd.read_csv(self.final_path)
-        for column in ("sentence_1_audio_path", "sentence_2_audio_path"):
-            df[column] = [Path(item) for item in df[column]]
+    def rows(self) -> pd.DataFrame:
+        """The annotated pairs with at least ``confidence``, with their clips.
+
+        ``dialogue_id`` holds the two digits that name the recording of a pair.
+        """
+        df = pd.read_csv(
+            self.data_path.joinpath("annotated dataset", "aggregated_dataset.csv")
+        )
+        df = df[df["relation:confidence"] >= self.confidence].reset_index(drop=True)
+        clips = [pair_clips(pair_id) for pair_id in df.pair_id]
+        for side, names in zip(("sentence_1", "sentence_2"), zip(*clips)):
+            df[f"{side}_audio_path"] = [
+                self.clips_path.joinpath(f"{name}.wav") for name in names
+            ]
+        df["dialogue_id"] = df.pair_id.str[1:3]
         df["relation"] = df.relation.map(self.relations.index)
         return df
 
-    def pairs(self, feature_df: pd.DataFrame, aggregated_df: pd.DataFrame):
-        """The annotated pairs with at least ``confidence``, with their clips."""
-        # The first clip of a text, as the M-Arg scripts pick it.
-        clips = feature_df.drop_duplicates("text").set_index("text")["audio_file"]
-        pairs = aggregated_df[aggregated_df["relation:confidence"] >= self.confidence]
-        df = pd.DataFrame(
-            {
-                "id": pairs["pair_id"],
-                "relation": pairs["relation"],
-                "confidence": pairs["relation:confidence"],
-                "sentence_1": pairs["sentence_1"],
-                "sentence_2": pairs["sentence_2"],
-                "sentence_1_audio": pairs["sentence_1"].map(clips),
-                "sentence_2_audio": pairs["sentence_2"].map(clips),
-            }
-        ).reset_index(drop=True)
-        for side in ("sentence_1", "sentence_2"):
-            df[f"{side}_audio_path"] = [
-                self.audio_path.joinpath(f"{clip}.wav") for clip in df[f"{side}_audio"]
-            ]
-        return df
-
-    def split_transcripts(self):
-        """Splits each transcript into sentences, one CSV file per debate.
-
-        It also numbers the speakers in order of first appearance.
-        """
-        tokenized_path = self.data_path.joinpath("data", "tokenised text")
-        original = sorted(
-            self.data_path.joinpath("data", "original data").glob("*.csv")
-        )
-        for filepath in original:
-            df = pd.read_csv(filepath, header=0, names=["speaker", "minute", "text"])
-            rows = []
-            for speaker, text in zip(df["speaker"], df["text"]):
-                name = self.speakers_map.get(speaker, "Speaker not found")
-                if name not in self.speakers_to_id:
-                    # The "error" entry holds no number, so numbers start at 00.
-                    number = len(self.speakers_to_id) - 1
-                    self.speakers_to_id[name] = f"{number:02d}"
-                rows += [(name, sentence) for sentence in split_sentences(text)]
-            pd.DataFrame(rows, columns=["speaker", "text"]).to_csv(
-                tokenized_path.joinpath(filepath.stem + "_split.csv"), index=False
-            )
-
-    def build_chunks(self):
-        """Cuts one clip per timestamped sentence and writes the feature table."""
-        self.split_transcripts()
-        data = self.data_path.joinpath("data")
-        topics = pd.read_csv(
-            data.joinpath("preprocessed full dataset", "dataset_context_definition.csv")
-        )
-        contexts = dict(zip(topics["id"], topics["context"]))
-        self.audio_path.mkdir(parents=True, exist_ok=True)
-        buffer = self.clip_buffer
-
-        rows = []
-        for timestamp_name, debate in self.debate_id_map.items():
-            df = pd.read_csv(
-                data.joinpath("timestamps", timestamp_name),
-                header=None,
-                names=["id", "start", "end", "text"],
-            )
-            recording = AudioSegment.from_mp3(
-                data.joinpath(
-                    "split audio", timestamp_name.split("_timestamp")[0] + ".mp3"
-                )
-            )
-            speakers = pd.read_csv(
-                data.joinpath(
-                    "tokenised text",
-                    re.sub(
-                        r"_(part)?\d+_timestamp\.csv$", "_split.csv", timestamp_name
-                    ),
-                ),
-                header=0,
-                names=["speaker", "text"],
-            ).drop_duplicates("text")
-            speakers = dict(zip(speakers["text"], speakers["speaker"]))
-
-            for index, row in enumerate(df.itertuples()):
-                number = f"{debate}{index:04d}"
-                # A sentence that starts within the buffer keeps its own start.
-                start = row.start if row.start < buffer else row.start - buffer
-                clip = recording[start * 1000 : (row.end + buffer) * 1000]
-                if self.sample_rate is not None:
-                    clip = clip.set_frame_rate(self.sample_rate)
-                clip.export(self.audio_path.joinpath(f"a{number}.wav"), format="wav")
-
-                speaker = speakers.get(row.text)
-                if speaker is None:
-                    logging.info(f"Error parsing {row.text}")
-                    speaker = "error"
-                context = contexts[f"n{number}"]
-                rows.append(
-                    {
-                        "id": f"n{number}",
-                        "text": row.text,
-                        "speaker": speaker,
-                        "speaker_id": self.speakers_to_id[speaker],
-                        "audio_file": f"a{number}",
-                        "context": None if context == "Ignore" else context,
-                        "debate": debate,
-                        "timestamp": row.id,
-                    }
-                )
-        write_csv(pd.DataFrame(rows), self.feature_path)
-
-    def download(self, target: Path):
-        extract_zip(self.archive_url, target)
-        source_path = target.joinpath(
-            "rafamestre-m-arg_multimodal-argumentation-dataset-851736f"
-        )
-        shutil.copytree(source_path, target, dirs_exist_ok=True)
-        shutil.rmtree(source_path)
-
-    def build(self):
-        """Builds the pairs of ``confidence``, cutting the clips only once."""
-        logging.info("Building M-Arg dataset...")
-        if not self.feature_path.exists():
-            self.build_chunks()
-        feature_df = pd.read_csv(self.feature_path)
-        aggregated_df = pd.read_csv(self.aggregated_path)
-        df = self.pairs(feature_df, aggregated_df)
-        # The fold files list row positions, which this column records.
-        df["index"] = np.arange(len(df))
-        write_csv(df, self.final_path)
-
 
 class Toy(Loader):
-    """A synthetic text corpus for smoke tests, with no download.
+    """A synthetic text corpus that checks a setup without any download.
 
     Each text holds random filler words and one cue word, ``good`` for label 1
     and ``bad`` for label 0. The ``split`` column assigns 60% of the rows to
@@ -753,15 +515,8 @@ class Toy(Loader):
     tasks = ("toy",)
     filler = ("the", "a", "debate", "policy", "tax", "vote", "plan", "now")
 
-    def __init__(
-        self,
-        task_name: str,
-        input_mode: str,
-        base_data_path: Optional[str] = None,
-        size: int = 200,
-        seed: int = 0,
-    ):
-        super().__init__(task_name, input_mode, base_data_path)
+    def __init__(self, *args, size: int = 200, seed: int = 0, **kwargs):
+        super().__init__(*args, **kwargs)
         if self.input_mode != "text-only":
             raise ValueError("The toy corpus has text only")
         self.size = size
@@ -770,8 +525,7 @@ class Toy(Loader):
     def columns(self):
         return {"inputs": {"text": "text"}, "context": None, "label": "label"}
 
-    @cached_property
-    def data(self) -> pd.DataFrame:
+    def rows(self) -> pd.DataFrame:
         generator = np.random.default_rng(self.seed)
         labels = generator.integers(0, 2, self.size)
         texts = []

@@ -19,7 +19,8 @@ class MAMKitLightningModel(L.LightningModule):
 
     ``class_weights`` weigh the loss per class. ``metrics`` score the argmax
     predictions on the validation and test sets, each with its own state, and
-    log them with the ``val_`` and ``test_`` prefixes.
+    log them with the ``val_`` and ``test_`` prefixes. ``predictions`` holds the
+    predicted class of each sample of the last test, on one device.
     """
 
     def __init__(
@@ -40,6 +41,7 @@ class MAMKitLightningModel(L.LightningModule):
         collection = MetricCollection(metrics or {})
         self.val_metrics = collection.clone(prefix="val_")
         self.test_metrics = collection.clone(prefix="test_")
+        self.predictions: List[int] = []
 
     def forward(self, inputs):
         return self.model(inputs)
@@ -49,22 +51,28 @@ class MAMKitLightningModel(L.LightningModule):
         logits = self.model(inputs)
         loss = self.loss(logits, labels)
         self.log(f"{name}_loss", loss, on_step=False, on_epoch=True, prog_bar=True)
+        predictions = logits.argmax(dim=-1)
         if metrics is not None:
-            metrics.update(logits.argmax(dim=-1), labels)
-        return loss
+            metrics.update(predictions, labels)
+        return loss, predictions
 
     def training_step(self, batch, batch_idx):
-        return self.step(batch, "train")
+        loss, _ = self.step(batch, "train")
+        return loss
 
     def validation_step(self, batch, batch_idx):
-        return self.step(batch, "val", self.val_metrics)
+        self.step(batch, "val", self.val_metrics)
 
     def on_validation_epoch_end(self):
         self.log_dict(self.val_metrics.compute(), prog_bar=True)
         self.val_metrics.reset()
 
+    def on_test_start(self):
+        self.predictions = []
+
     def test_step(self, batch, batch_idx):
-        return self.step(batch, "test", self.test_metrics)
+        _, predictions = self.step(batch, "test", self.test_metrics)
+        self.predictions += predictions.tolist()
 
     def on_test_epoch_end(self):
         self.log_dict(self.test_metrics.compute(), prog_bar=True)

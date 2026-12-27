@@ -46,7 +46,7 @@ html_context = {"default_mode": "auto"}
 html_sidebars = {
     "index": [],
     "concepts/argument-mining": [],
-    "project/contributing": [],
+    "project/changelog": [],
 }
 
 exclude_patterns = []
