@@ -34,13 +34,15 @@ dependencies = [
     # pydub imports audioop, which Python 3.13 removed from the standard library.
     "audioop-lts>=0.2.2; python_version >= '3.13'",
     "cinnamon-core>=4.0.1,<5",
+    # yt-dlp runs the scripts of YouTube with deno and those of its default extra.
+    "deno>=2.4.5",
     "soundfile>=0.12.1",
     "torch>=2.3.0",
     "torchaudio>=2.3.0",
     "torchmetrics>=1.4.1",
     "tqdm>=4.66.5",
     "transformers~=4.48.0",
-    "yt_dlp>=2025.2.19",
+    "yt-dlp[default]>=2026.10.21",
 ]
 
 [project.urls]

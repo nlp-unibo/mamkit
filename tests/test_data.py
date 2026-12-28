@@ -19,13 +19,15 @@ def serve(monkeypatch, chunks):
             yield chunk
 
     def handler(request):
+        # Zenodo often needs more than the default 5 seconds to answer.
+        assert request.extensions["timeout"]["read"] >= 60
         return httpx.Response(200, content=stream())
 
     client = httpx.Client
     monkeypatch.setattr(
         data.httpx,
         "Client",
-        lambda: client(transport=httpx.MockTransport(handler)),
+        lambda **options: client(transport=httpx.MockTransport(handler), **options),
     )
 
 
@@ -64,6 +66,9 @@ def test_youtube_download_skips_debates_already_downloaded(monkeypatch, tmp_path
             assert self.options["postprocessor_args"] == {
                 "extractaudio": ["-ar", "16000", "-ac", "1"]
             }
+            # YouTube needs a JavaScript runtime and blocks frequent requests.
+            assert Path(self.options["js_runtimes"]["deno"]["path"]).is_file()
+            assert self.options["sleep_interval"] >= 5
 
     monkeypatch.setattr(data.yt_dlp, "YoutubeDL", Downloader)
     (tmp_path / "d1").mkdir()
