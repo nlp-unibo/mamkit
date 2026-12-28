@@ -9,6 +9,7 @@ from typing import Callable, Iterable, Iterator
 import httpx
 import pandas as pd
 import yt_dlp
+from deno import find_deno_bin
 from pydub import AudioSegment
 from tqdm import tqdm
 
@@ -26,7 +27,8 @@ def complete_file(path: Path) -> Iterator[Path]:
 
 def download(url: str, file_path: Path):
     """Downloads ``url`` to ``file_path``, with a progress bar."""
-    with httpx.Client() as client, client.stream("GET", url) as response:
+    # Zenodo often needs more than the default 5 seconds to answer.
+    with httpx.Client(timeout=60) as client, client.stream("GET", url) as response:
         response.raise_for_status()
         total = int(response.headers.get("content-length", 0))
         with (
@@ -52,6 +54,10 @@ def youtube_download(save_path: Path, debate_ids: Iterable, debate_urls: Iterabl
     A debate whose file already exists is skipped, so a retried download
     resumes after the last complete debate. The file is renamed when complete,
     so an interrupted conversion is not mistaken for a complete debate.
+
+    YouTube requires a JavaScript runtime, which the ``deno`` package installs.
+    It also blocks a client that sends too many requests, so each download waits
+    5 to 10 seconds, as the documentation of yt-dlp recommends.
     """
     for debate_id, url in tqdm(dict(zip(debate_ids, debate_urls)).items()):
         folder = Path(save_path).joinpath(debate_id)
@@ -72,6 +78,10 @@ def youtube_download(save_path: Path, debate_ids: Iterable, debate_urls: Iterabl
             ],
             "postprocessor_args": {"extractaudio": ["-ar", "16000", "-ac", "1"]},
             "outtmpl": partial.as_posix(),
+            # An environment that is not activated is not on the system path.
+            "js_runtimes": {"deno": {"path": find_deno_bin()}},
+            "sleep_interval": 5,
+            "max_sleep_interval": 10,
         }
         with yt_dlp.YoutubeDL(options) as downloader:
             downloader.download([url])

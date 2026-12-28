@@ -14,7 +14,7 @@ This file records call relations and module dependencies of the `mamkit` package
 ## Downloads and metrics
 
 `mamkit.utility.data.download` fetches a URL with httpx into a `.part` file and renames it when complete.
-`youtube_download` fetches the audio of each debate video with yt_dlp and skips the debates already downloaded.
+`youtube_download` fetches the audio of each debate video with yt_dlp, which runs the `deno` executable that `find_deno_bin` returns, and skips the debates already downloaded.
 `complete_file` gives a `.part` file to write and renames it. `download`, `export_clip`, `glove_vectors`, `Task.save`, and `MFCCAudio.transform` call it.
 `build_once` builds a folder under a `.part` name and renames it.
 `extract_zip` calls `download` and extracts the archive.

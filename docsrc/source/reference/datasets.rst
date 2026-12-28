@@ -43,6 +43,11 @@ The clips of each buffer are built in a folder of their own.
 The identifier of a pair names its two sentences, so a sentence that is said more than once gets the clip of the right occurrence.
 ``MMUSED`` and ``MMUSEDFallacy`` convert each debate recording to mono at 16 kHz when they download it, and cut their clips from it.
 The clips are in the folder ``clips``.
+
+The recordings come from YouTube, one after another, and take about 25 seconds each.
+YouTube can still refuse a recording, for example after many requests from the same network.
+Run the task again later in that case, and the download continues after the last complete recording.
+
 The audio featurizers resample any other rate when they read a clip.
 ``Toy`` is a synthetic text corpus that checks a setup without any download.
 
@@ -51,6 +56,23 @@ Its ``archive_url`` replaces the published address.
 The archives of MM-USED and MM-USED-fallacy hold a pickle file, which can run code when it is read, so the address must be one you trust.
 The published address of UKDebates currently answers 404.
 A copy of the archive extracted into the ``UKDebates`` folder is used without any download.
+
+Known audio limits
+------------------
+
+The published timestamps of two corpora do not always match their sentences.
+MAMKit cuts the clips as published, so an audio model can read a clip without the whole sentence.
+The figures below come from a comparison of clips with automatic transcripts.
+
+Some sentences of MM-USED and MM-USED-fallacy have a time span that is too short for their words.
+In 493 of the 23,549 sentences of MM-USED, and in 318 of the 19,293 of MM-USED-fallacy, the span implies more than 8 words per second.
+Of 275 such clips of MM-USED, 217 held less than half of the words of their sentence.
+Among 1,866 clips sampled from every debate of both corpora, 34 did.
+
+In M-Arg, 129 of the 1,975 clips with six words or more held less than half of their sentence.
+Of these, 45 come from the recording ``02``, the second presidential debate.
+Many of its clips between the sentences 463 and 640 hold speech from 4 to 27 seconds before their sentence.
+In the other recordings, crosstalk and errors of the transcripts are also part of the count.
 
 Sizes and duplicates
 --------------------
