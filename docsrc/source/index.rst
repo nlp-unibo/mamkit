@@ -5,7 +5,8 @@ A comprehensive toolkit for multimodal argument mining.
 
 Multimodal argument mining (MAM) studies arguments in speech, where a model reads the transcript of a sentence, its audio, or both.
 MAMKit ships four corpora of political debates, five tasks, and the models of the MAMKit paper, under one configuration system and one training loop.
-Every published experiment is a registered task, so reproducing a result is running one key.
+Every published experiment is a registered task, so running it takes one key.
+The registered experiments correct the data, the splits, and the metrics of the published ones, so their scores differ from the papers.
 
 .. code-block:: console
 
@@ -17,7 +18,7 @@ Every published experiment is a registered task, so reproducing a result is runn
 
    import mamkit
    from cinnamon.registry import Registry
-   from mamkit.configurations.keys import TOY_TASK
+   from mamkit.configurations.experiments.toy import TOY_TASK
 
    Registry.build(directory=Path(mamkit.__file__).parent)
 
@@ -27,15 +28,16 @@ Every published experiment is a registered task, so reproducing a result is runn
 The corpus, the split strategy, the featurizers, the model, and the metrics of a task are all registration keys.
 Swapping the corpus or the model is therefore a change of key rather than a change of code.
 A run writes every score per seed and split, and their summary, to ``results.json``.
+An interrupted run resumes from the splits that it finished.
 
 Where to start
 --------------
 
 - :doc:`concepts/argument-mining` describes the tasks, the input modes, and the sentence pairs that MAMKit models.
-- :doc:`tutorials/index` holds two walkthroughs. :doc:`tutorials/quickstart` runs a task end to end, and :doc:`tutorials/custom-model` registers a model of your own.
+- :doc:`tutorials/index` holds three walkthroughs. :doc:`tutorials/quickstart` runs a task end to end, :doc:`tutorials/custom-corpus` compares text, audio, and their fusion on a corpus of your own, and :doc:`tutorials/custom-model` registers a model of your own.
 - :doc:`models/index` compares the model families and gives each one a page.
 - :doc:`reference/index` describes the corpora, the featurizers, the tasks, the metrics, every registration, and the results of the paper.
-- :doc:`project/contributing` describes the environment, the checks, and the release flow for a change to the toolkit itself.
+- `CONTRIBUTING.md <https://github.com/nlp-unibo/mamkit/blob/main/CONTRIBUTING.md>`_ describes the environment, the checks, and the release flow for a change to the toolkit itself.
 
 .. toctree::
    :maxdepth: 2
@@ -64,7 +66,7 @@ Where to start
    :caption: Project
    :hidden:
 
-   project/contributing
+   project/changelog
 
 Citing
 ------

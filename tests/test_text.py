@@ -61,11 +61,12 @@ def test_glove_vectors_rejects_other_models(cache):
         glove_vectors("fasttext.en.300d", ["cat"], cache=cache)
 
 
-def test_vocabulary_text_builds_glove_embedding_matrix(cache, monkeypatch):
-    (cache / ".vector_cache").mkdir()
-    (cache / ".vector_cache" / "glove.6B.50d.txt").write_text(LINES)
-    monkeypatch.chdir(cache)
-    featurizer = VocabularyText(embedding_model="glove.6B.50d")
+def test_vocabulary_text_builds_glove_embedding_matrix(cache):
+    (cache / "vectors").mkdir()
+    (cache / "vectors" / "glove.6B.50d.txt").write_text(LINES)
+    featurizer = VocabularyText(
+        embedding_model="glove.6B.50d", embedding_path=str(cache / "vectors")
+    )
     featurizer.fit(["the cat", "a cat"])
     assert featurizer.vocabulary.get_itos() == ["<pad>", "<unk>", "cat", "a", "the"]
     matrix = featurizer.model_inputs()["embedding_matrix"]
@@ -85,3 +86,18 @@ def test_glove_vectors_never_leave_a_truncated_file(cache, monkeypatch):
     monkeypatch.undo()
     vectors = glove_vectors("glove.6B.50d", ["cat"], cache=cache)
     assert vectors.tolist() == [[3.0, 4.0]]
+
+
+def test_glove_vectors_download_their_archive_once(monkeypatch, tmp_path):
+    requested = []
+
+    def fake_download(url, path):
+        requested.append(url)
+        with zipfile.ZipFile(path, "w") as files:
+            files.writestr("glove.6B.50d.txt", LINES)
+
+    monkeypatch.setattr("mamkit.utility.text.download", fake_download)
+    url = "https://example.org/glove.6B.zip"
+    for _ in range(2):
+        glove_vectors("glove.6B.50d", ["cat"], tmp_path / "vectors", url=url)
+    assert requested == [url]

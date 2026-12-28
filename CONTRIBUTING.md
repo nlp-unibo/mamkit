@@ -51,10 +51,11 @@ It also blocks force pushes and branch deletion.
 Edit `docsrc/source/`.
 `nox -s docs` writes the generated HTML to `docsrc/build/html`, and generated files stay uncommitted.
 Every merge to `main` deploys that build through GitHub Pages.
+`python docsrc/figures/film.py mamkit.mp4` draws the showcase video from the corpus tutorial. It needs `playwright` with Chromium, and `ffmpeg`.
 
 ## Release
 
-1. Update `mamkit.__version__` in a pull request and merge it.
+1. Update `mamkit.__version__` and `docsrc/source/project/changelog.rst` in a pull request and merge it.
 2. Tag the matching commit with `git tag -a vX.Y.Z -m "mamkit X.Y.Z"`.
 3. Push the tag with `git push origin vX.Y.Z`.
 4. `publish.yml` checks that the tag matches the version, builds the distributions, and publishes them through PyPI Trusted Publishing.

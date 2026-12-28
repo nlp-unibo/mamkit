@@ -10,12 +10,14 @@ from typing import Callable, Iterable, List, Union
 
 import torch as th
 
-from mamkit.utility.data import download
+from mamkit.utility.data import complete_file, download
 
-# The rules of the basic_english tokenizer in torchtext 0.18, in their order.
-_PATTERNS = [
-    (re.compile(pattern), replacement)
-    for pattern, replacement in [
+
+def basic_english(line: str) -> List[str]:
+    """Lowercases a line, separates punctuation, and splits it on whitespace."""
+    line = line.lower()
+    # The rules of the basic_english tokenizer in torchtext 0.18, in their order.
+    for pattern, replacement in (
         (r"\'", " '  "),
         (r"\"", ""),
         (r"\.", " . "),
@@ -28,20 +30,8 @@ _PATTERNS = [
         (r"\;", " "),
         (r"\:", " "),
         (r"\s+", " "),
-    ]
-]
-
-SPECIALS = ["<pad>", "<unk>"]
-
-GLOVE_URL = "https://downloads.cs.stanford.edu/nlp/data/glove.6B.zip"
-GLOVE_NAME = re.compile(r"glove\.6B\.(?:50|100|200|300)d")
-
-
-def basic_english(line: str) -> List[str]:
-    """Lowercases a line, separates punctuation, and splits it on whitespace."""
-    line = line.lower()
-    for pattern, replacement in _PATTERNS:
-        line = pattern.sub(replacement, line)
+    ):
+        line = re.sub(pattern, replacement, line)
     return line.split()
 
 
@@ -81,37 +71,39 @@ def build_vocabulary(
         (token for token, count in counts.items() if count >= min_freq),
         key=lambda token: (-counts[token], token),
     )
-    return Vocabulary(SPECIALS + [token for token in tokens if token not in SPECIALS])
+    specials = ["<pad>", "<unk>"]
+    return Vocabulary(specials + [token for token in tokens if token not in specials])
 
 
 def glove_vectors(
     name: str,
     tokens: List[str],
-    cache: Union[str, Path] = ".vector_cache",
+    cache: Union[str, Path],
+    url: str = "https://downloads.cs.stanford.edu/nlp/data/glove.6B.zip",
 ) -> th.Tensor:
     """Returns one GloVe vector per token, and zeros for tokens without one.
 
-    ``name`` has the form ``glove.6B.<dim>d``. The archive is downloaded into
-    ``cache`` once, and only the requested vector file is extracted.
+    ``name`` has the form ``glove.6B.<dim>d``. The archive at ``url`` is
+    downloaded into ``cache`` once, and only the requested vector file is
+    extracted.
     """
-    match = GLOVE_NAME.fullmatch(name)
-    if match is None:
+    if re.fullmatch(r"glove\.6B\.(?:50|100|200|300)d", name) is None:
         raise ValueError(f"Unsupported embedding model {name!r}: use glove.6B.<dim>d")
     cache = Path(cache)
     path = cache / f"{name}.txt"
     if not path.exists():
         archive = cache / "glove.6B.zip"
         if not archive.exists():
-            logging.info(f"Downloading {GLOVE_URL}...")
+            logging.info(f"Downloading {url}...")
             cache.mkdir(parents=True, exist_ok=True)
-            download(GLOVE_URL, archive)
-        # Extracted under another name and renamed when complete, so an
-        # interrupted extraction never leaves a truncated vector file.
-        partial = path.with_name(path.name + ".part")
-        with zipfile.ZipFile(archive) as files, files.open(path.name) as source:
-            with partial.open("wb") as target:
-                shutil.copyfileobj(source, target)
-        partial.replace(path)
+            download(url, archive)
+        with (
+            zipfile.ZipFile(archive) as files,
+            files.open(path.name) as source,
+            complete_file(path) as partial,
+            partial.open("wb") as target,
+        ):
+            shutil.copyfileobj(source, target)
 
     wanted = {token: index for index, token in enumerate(tokens)}
     vectors = None

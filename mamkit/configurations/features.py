@@ -3,9 +3,11 @@
 from typing import Any, Dict, List, Optional
 
 from cinnamon.configuration import Configuration, Param
-from cinnamon.registry import register_class
+from cinnamon.registry import Namespace, register_class
 
-from mamkit.configurations.keys import VOCABULARY_TEXT
+NAMESPACE = Namespace("mamkit")
+
+VOCABULARY_TEXT = NAMESPACE.key("featurizer", "text", "vocabulary")
 
 
 @register_class(
@@ -17,7 +19,12 @@ class VocabularyTextConfig(Configuration):
     embedding_model: Optional[str] = Param(
         None, description="GloVe vectors such as glove.6B.200d, if any"
     )
-    min_frequency: int = Param(1, ge=1)
+    min_frequency: int = Param(
+        1, ge=1, description="Occurrences a token needs to enter the vocabulary"
+    )
+    embedding_path: str = Param(
+        ".vector_cache", description="Folder that keeps the GloVe vectors"
+    )
 
 
 class TokenizedTextConfig(Configuration):
@@ -29,6 +36,9 @@ class EncodedTextConfig(Configuration):
     model_card: str = Param(description="Hugging Face card of the text model")
     tokenizer_args: Optional[Dict[str, Any]] = Param(None)
     model_args: Optional[Dict[str, Any]] = Param(None)
+    device: Optional[str] = Param(
+        None, description="Torch device of the model; None picks a GPU if any"
+    )
 
 
 class MFCCAudioConfig(Configuration):
@@ -47,3 +57,6 @@ class EncodedAudioConfig(Configuration):
     aggregate: bool = Param(False, description="Average the frames of each clip")
     processor_args: Optional[Dict[str, Any]] = Param(None)
     model_args: Optional[Dict[str, Any]] = Param(None)
+    device: Optional[str] = Param(
+        None, description="Torch device of the model; None picks a GPU if any"
+    )

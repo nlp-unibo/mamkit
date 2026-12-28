@@ -1,62 +1,30 @@
-"""Loaders and split strategies on prepared data directories, offline."""
+"""Loaders on small corpora, offline."""
 
 import io
-import json
-import re
 import tarfile
 import zipfile
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 import soundfile
-from cinnamon.registry import Registry
+from conftest import serve
+from corpora import (
+    LINKS,
+    MARG_ROWS,
+    MMUSED_ROWS,
+    marg,
+    mmused,
+    ukdebates,
+    write_marg,
+    write_ukdebates,
+)
+from pydub import AudioSegment
 
-import mamkit
 from mamkit.components import loaders
-from mamkit.configurations import keys
+from mamkit.utility import data
 
-
-def no_audio_download(*args, **kwargs):
-    raise AssertionError("audio downloaded")
-
-
-def no_download(*args, **kwargs):
-    raise AssertionError("downloaded")
-
-
-@pytest.fixture(autouse=True)
-def offline(monkeypatch):
-    """Fails any download that a test does not replace."""
-    monkeypatch.setattr(loaders, "download", no_download)
-    monkeypatch.setattr(loaders, "youtube_download", no_audio_download)
-    monkeypatch.setattr("mamkit.components.splits.download", no_download)
-
-
-SPEAKERS = {
-    "Miliband": (["1 we will act\n", "2 thank you\n"], ["C\n", "N\n"]),
-    "Clegg": (["1 fair taxes now\n"], ["C\n"]),
-    "Cameron": (["1 good evening\n"], ["N\n"]),
-}
-
-
-def write_ukdebates(root: Path):
-    folder = root / "dataset"
-    folder.mkdir(parents=True)
-    for speaker, (texts, labels) in SPEAKERS.items():
-        (folder / f"{speaker}.txt").write_text("".join(texts))
-        (folder / f"{speaker}Labels.txt").write_text("".join(labels))
-
-
-@pytest.fixture
-def ukdebates_root(tmp_path):
-    write_ukdebates(tmp_path / "UKDebates")
-    return tmp_path
-
-
-def ukdebates(root, mode="text-only"):
-    return loaders.UKDebates(task_name="asd", input_mode=mode, base_data_path=root)
+pytestmark = pytest.mark.usefixtures("offline")
 
 
 def test_ukdebates_reads_speakers_in_order(ukdebates_root):
@@ -98,37 +66,10 @@ def test_ukdebates_downloads_and_extracts_its_archive(monkeypatch, tmp_path):
         with tarfile.open(file_path, "w:gz") as archive:
             archive.add(source / "dataset", arcname="dataset")
 
-    monkeypatch.setattr(loaders, "download", fake_download)
+    serve(monkeypatch, fake_download)
     data = ukdebates(tmp_path / "root").data
     assert len(data) == 4
     assert [p.name for p in (tmp_path / "root").iterdir()] == ["UKDebates"]
-
-
-MMUSED_ROWS = pd.DataFrame(
-    {
-        "dialogue_id": ["d1", "d1", "d2", "d2"],
-        "speech": ["we act", "taxes rise", "hello", "good plan"],
-        "component": ["Claim", "Premise", "O", "Claim"],
-        "split": ["TRAIN", "TRAIN", "VALIDATION", "TEST"],
-        "speech_indexes": [[0], [1, 2], [0], [1]],
-        "speech_start_time": [[0.0], [0.1, 0.2], [0.0], [0.1]],
-        "speech_end_time": [[0.1], [0.2, 0.3], [0.1], [0.2]],
-    }
-)
-LINKS = "id;link;startMin;startSec;endMin;endSec\nd1;u1;0;0;0;0\nd2;u2;0;0;0;0\n"
-
-
-@pytest.fixture
-def mmused_root(tmp_path):
-    folder = tmp_path / "MMUSED"
-    folder.mkdir()
-    MMUSED_ROWS.to_pickle(folder / "dataset.pkl")
-    (folder / "download_links.csv").write_text(LINKS)
-    return tmp_path
-
-
-def mmused(root, task="asd", mode="text-only"):
-    return loaders.MMUSED(task_name=task, input_mode=mode, base_data_path=root)
 
 
 def test_mmused_labels_argumentative_sentences_for_asd(mmused_root, monkeypatch):
@@ -150,14 +91,27 @@ def fake_youtube_download(save_path, debate_ids, debate_urls):
         soundfile.write(save_path / debate / "full_audio.wav", np.zeros(16_000), 16_000)
 
 
+def test_mmused_ignores_the_clips_of_earlier_versions(mmused_root, monkeypatch):
+    # They hold folded high frequencies, and an interrupted build left some.
+    folder = mmused_root / "MMUSED"
+    for name in ("audio_clips", "audio_clips.part"):
+        (folder / name / "d1").mkdir(parents=True)
+        (folder / name / "d1" / "0.wav").write_bytes(b"old")
+    serve(monkeypatch, None, fake_youtube_download)
+    data = mmused(mmused_root, mode="audio-only").data
+    clips = [path for paths in data["speech_paths"] for path in paths]
+    assert clips
+    assert all(path.read_bytes() != b"old" for path in clips)
+
+
 def test_mmused_cuts_clips_only_when_audio_is_needed(mmused_root, monkeypatch):
     # Text-only mode downloads no audio, which #2 reported for MM-USED-fallacy.
     mmused(mmused_root)
-    assert not (mmused_root / "MMUSED" / "audio_clips").exists()
+    assert not (mmused_root / "MMUSED" / "clips").exists()
 
-    monkeypatch.setattr(loaders, "youtube_download", fake_youtube_download)
+    serve(monkeypatch, None, fake_youtube_download)
     mmused(mmused_root, mode="audio-only")
-    clips = mmused_root / "MMUSED" / "audio_clips"
+    clips = mmused_root / "MMUSED" / "clips"
     assert sorted(p.name for p in (clips / "d1").iterdir()) == [
         "0.wav",
         "1.wav",
@@ -171,8 +125,8 @@ def zip_archive(files: dict) -> bytes:
     """A zip archive of ``files``, as a Zenodo file link serves it."""
     content = io.BytesIO()
     with zipfile.ZipFile(content, "w") as archive:
-        for name, data in files.items():
-            archive.writestr(name, data)
+        for name, value in files.items():
+            archive.writestr(name, value)
     return content.getvalue()
 
 
@@ -182,9 +136,7 @@ def test_mmused_downloads_its_zenodo_record(monkeypatch, tmp_path):
     content = zip_archive(
         {"dataset.pkl": pickled.getvalue(), "download_links.csv": LINKS}
     )
-    monkeypatch.setattr(
-        loaders, "download", lambda url, file_path: file_path.write_bytes(content)
-    )
+    serve(monkeypatch, lambda url, file_path: file_path.write_bytes(content))
     assert len(mmused(tmp_path).data) == 4
     assert sorted(p.name for p in (tmp_path / "MMUSED").iterdir()) == [
         "dataset.pkl",
@@ -245,7 +197,7 @@ def test_mmused_fallacy_afd_labels_every_snippet_sentence(fallacy_root):
 
 
 def test_mmused_fallacy_context_reaches_the_dataset(fallacy_root):
-    (fallacy_root / "MMUSED-fallacy" / "audio_clips").mkdir()
+    (fallacy_root / "MMUSED-fallacy" / "clips").mkdir()
     loader = fallacy(fallacy_root, mode="text-audio", with_context=True)
     dataset = loader.dataset(loader.data)
     assert dataset.context["text"] == ["s0 s1", "s2 s3 s4"]
@@ -255,52 +207,69 @@ def test_mmused_fallacy_context_reaches_the_dataset(fallacy_root):
 
 def test_mmused_fallacy_cuts_dialogue_and_snippet_clips(fallacy_root, monkeypatch):
     fallacy(fallacy_root, task="afd")
-    monkeypatch.setattr(loaders, "youtube_download", fake_youtube_download)
+    serve(monkeypatch, None, fake_youtube_download)
     fallacy(fallacy_root, mode="audio-only")
-    clips = fallacy_root / "MMUSED-fallacy" / "audio_clips" / "d1"
+    clips = fallacy_root / "MMUSED-fallacy" / "clips" / "d1"
     assert sorted(p.name for p in clips.iterdir()) == [f"{i}.wav" for i in range(6)]
 
 
-#: The build folder of the default clip settings.
-MARG_BUILD = "clips_buffer-2_rate-source"
-
-MARG_ROWS = pd.DataFrame(
-    {
-        "sentence_1": ["a", "b", "c"],
-        "sentence_2": ["x", "y", "z"],
-        "sentence_1_audio_path": ["a1.wav", "b1.wav", "c1.wav"],
-        "sentence_2_audio_path": ["x2.wav", "y2.wav", "z2.wav"],
-        "relation": ["support", "attack", "neither"],
-    }
-)
-
-
-@pytest.fixture
-def marg_root(tmp_path):
-    folder = tmp_path / "MArg" / MARG_BUILD
-    folder.mkdir(parents=True)
-    MARG_ROWS.to_csv(folder / "final_dataset_0.85.csv", index=False)
-    return tmp_path
-
-
-def marg(root, mode="text-audio"):
-    return loaders.MArg(
-        task_name="arc", input_mode=mode, base_data_path=root, confidence=0.85
-    )
-
-
 def test_marg_builds_pairs(marg_root):
-    dataset = marg(marg_root).dataset(marg(marg_root).data)
-    assert dataset.labels == [1, 2, 0]
-    assert dataset.inputs["a"]["text"] == ["a", "b", "c"]
-    assert dataset.inputs["b"]["audio"][0] == Path("x2.wav")
-    assert dataset[0] == (
-        {
-            "a": {"text": "a", "audio": Path("a1.wav")},
-            "b": {"text": "x", "audio": Path("x2.wav")},
-        },
-        1,
+    loader = marg(marg_root)
+    dataset = loader.dataset(loader.data)
+    assert dataset.labels == [1, 2]
+    assert dataset.inputs["a"]["text"] == ["Yes.", "Yes."]
+    assert dataset.inputs["b"]["text"] == ["Yes.", "b"]
+    assert marg(marg_root, confidence=1.0).data.relation.tolist() == [1]
+
+
+def test_marg_pairs_read_the_clips_that_their_id_names(marg_root):
+    # "Yes." is said twice, and the first occurrence is not always the right one.
+    data = marg(marg_root).data
+    assert [p.name for p in data.sentence_1_audio_path] == ["a000000.wav"] * 2
+    assert [p.name for p in data.sentence_2_audio_path] == [
+        "a000002.wav",
+        "a000001.wav",
+    ]
+    assert all(path.exists() for path in data.sentence_2_audio_path)
+
+
+@pytest.mark.parametrize(
+    "pair_id, clips",
+    [
+        ("n160434b07p3539", ("a160435", "a160439")),
+        # The last two digits wrap around a hundred.
+        ("n010398b07p9702", ("a010397", "a010402")),
+        ("n010401b07p9801", ("a010398", "a010401")),
+        ("n020003b07p0010", ("a020000", "a020010")),
+    ],
+)
+def test_marg_pair_ids_name_two_clips(pair_id, clips):
+    assert loaders.pair_clips(pair_id) == clips
+
+
+def test_marg_cuts_clips_only_when_audio_is_needed(marg_root):
+    loader = marg(marg_root, mode="text-only")
+    assert not loader.clips_path.exists()
+    assert len(loader.dataset(loader.data)) == 2
+
+
+def test_marg_clips_keep_a_buffer_around_the_sentence(marg_root):
+    path = marg(marg_root).data.sentence_1_audio_path[0]
+    # The sentence starts within the buffer, so its clip starts with it.
+    assert len(AudioSegment.from_wav(path)) == 3000
+
+    loader = marg(marg_root, clip_buffer=0.25)
+    clip = AudioSegment.from_wav(loader.data.sentence_1_audio_path[0])
+    assert (len(clip), clip.channels) == (1500, 1)
+    assert loader.clips_path.name == "audio_clips_buffer-0.25"
+
+
+def test_marg_reuses_the_clips_of_another_confidence(marg_root, monkeypatch):
+    marg(marg_root)
+    monkeypatch.setattr(
+        loaders.AudioSegment, "from_mp3", lambda path: pytest.fail("cut twice")
     )
+    marg(marg_root, confidence=1.0)
 
 
 def test_marg_accepts_only_published_confidences(marg_root):
@@ -313,127 +282,8 @@ def test_marg_accepts_only_published_confidences(marg_root):
         )
 
 
-@pytest.fixture(scope="module")
-def registry():
-    valid, invalid = Registry.build(directory=Path(mamkit.__file__).parent)
-    assert not invalid
-    return valid
-
-
-def test_every_declared_split_key_is_registered(registry):
-    declared = {value for name, value in vars(keys).items() if name.endswith("_SPLIT")}
-    assert declared <= registry
-
-
-def sizes(split):
-    return [None if part is None else len(part) for part in split]
-
-
-def test_all_train_split(registry, ukdebates_root):
-    loader = ukdebates(ukdebates_root)
-    [split] = Registry.from_key(keys.ALL_TRAIN_SPLIT)(loader)
-    assert sizes(split) == [4, None, None]
-
-
-def test_mmused_split_reads_the_split_column(registry, mmused_root):
-    [split] = Registry.from_key(keys.COLUMN_SPLIT)(mmused(mmused_root))
-    assert sizes(split) == [2, 1, 1]
-    assert split.test.inputs["text"] == ["good plan"]
-
-
-FOLDS = {
-    "fold_10": {"train": [2, 3], "validation": [1], "test": [0]},
-    "fold_2": {"train": [0, 1], "validation": [2], "test": [3]},
-}
-
-
-def test_fold_files_follow_fold_numbers(registry, ukdebates_root, monkeypatch):
-    def fake_download(url, file_path):
-        assert url.endswith("/aaai2016_all_folds.json")
-        file_path.write_text(json.dumps(FOLDS))
-
-    monkeypatch.setattr("mamkit.components.splits.download", fake_download)
-    strategy = Registry.from_key(keys.UKDEBATES_MANCINI_2022_SPLIT)
-    splits = strategy(ukdebates(ukdebates_root))
-    assert [split.test.inputs["text"] for split in splits] == [
-        ["good evening\n"],
-        ["we will act\n"],
-    ]
-    # The file is kept under its own name and read again without a download.
-    assert (ukdebates_root / "UKDebates" / "aaai2016_all_folds.json").is_file()
-    monkeypatch.setattr("mamkit.components.splits.download", no_download)
-    assert len(strategy(ukdebates(ukdebates_root))) == 2
-
-
-def test_marg_folds_name_their_confidence(registry):
-    strategy = Registry.from_key(keys.MARG_085_MANCINI_2022_SPLIT)
-    assert strategy.url.endswith("/m_arg_folds_0.85.json")
-
-
-class Dialogues:
-    """A loader stand-in whose rows are dialogue ids."""
-
-    def __init__(self, dialogues):
-        self.data = pd.DataFrame({"dialogue_id": dialogues})
-
-    def dataset(self, df):
-        return sorted(set(df.dialogue_id))
-
-
-DIALOGUES = [f"{index}_2020" for index in range(8)] + ["47_2024", "48_2024"]
-
-
-def test_leave_one_dialogue_out_folds(registry):
-    strategy = Registry.from_key(keys.MMUSED_FALLACY_MANCINI_2024_SPLIT)
-    np.random.seed(0)
-    splits = strategy(Dialogues(DIALOGUES))
-    assert [test for _, _, test in splits] == [[d] for d in DIALOGUES[:8]]
-    for train, val, test in splits:
-        assert len(val) == 4
-        assert not set(train) & set(val)
-        assert set(train) | set(val) | set(test) == set(DIALOGUES)
-    np.random.seed(0)
-    assert strategy(Dialogues(DIALOGUES)) == splits
-
-
-def test_leave_one_dialogue_out_seed_fixes_the_draw():
-    from mamkit.components.splits import LeaveOneDialogueOut
-
-    strategy = LeaveOneDialogueOut(["47_2024", "48_2024"], seed=3)
-    np.random.seed(0)
-    first = strategy(Dialogues(DIALOGUES))
-    np.random.seed(1)
-    assert strategy(Dialogues(DIALOGUES)) == first
-
-
-def test_mm_argfallacy_2025_split_is_registered(registry):
-    # #3: this split raised a KeyError when requested by name.
-    strategy = Registry.from_key(keys.MMUSED_FALLACY_MM_ARGFALLACY_2025_SPLIT)
-    [split] = strategy(Dialogues(DIALOGUES))
-    assert split.train == DIALOGUES[:8]
-    assert split.val is None
-    assert split.test == ["47_2024", "48_2024"]
-
-
-def test_build_once_retries_a_failed_build(tmp_path):
-    path = tmp_path / "corpus"
-
-    def failing(target):
-        (target / "half.txt").write_text("")
-        raise OSError("network down")
-
-    with pytest.raises(OSError):
-        loaders.build_once(path, failing)
-    assert not path.exists()
-
-    def complete(target):
-        # The files of the failed attempt are still there to resume from.
-        assert (target / "half.txt").exists()
-        (target / "done.txt").write_text("")
-
-    loaders.build_once(path, complete)
-    assert sorted(p.name for p in path.iterdir()) == ["done.txt", "half.txt"]
-    loaders.build_once(path, failing)
+def test_marg_dialogues_are_recordings(marg_root):
+    assert list(marg(marg_root, "text-only").data.dialogue_id) == ["00", "00"]
 
 
 @pytest.mark.parametrize(
@@ -444,19 +294,6 @@ def test_mmused_fallacy_afc_context_window_keeps_all_or_none(
 ):
     data = fallacy(fallacy_root, context_window=window).data
     assert list(data.dialogue) == context
-
-
-def test_split_sentences_downloads_the_nltk_model_once(monkeypatch):
-    downloads = []
-
-    def missing(name):
-        raise LookupError(name)
-
-    monkeypatch.setattr(loaders.nltk.data, "find", missing)
-    monkeypatch.setattr(loaders.nltk, "download", lambda *a, **k: downloads.append(a))
-    monkeypatch.setattr(loaders.nltk, "sent_tokenize", lambda text: text.split(". "))
-    assert loaders.split_sentences("One. Two") == ["One", "Two"]
-    assert downloads == [("punkt_tab",)]
 
 
 # Interrupted builds (#32). Each test fails one build step of a loader, checks
@@ -501,7 +338,7 @@ def test_ukdebates_recovers_from_an_interrupted_build(
     monkeypatch, tmp_path, owner, name
 ):
     write_ukdebates(tmp_path / "source")
-    monkeypatch.setattr(loaders, "download", ukdebates_download(tmp_path / "source"))
+    serve(monkeypatch, ukdebates_download(tmp_path / "source"))
     expected = ukdebates(tmp_path / "clean").data
 
     calls = fail_once(monkeypatch, owner, name)
@@ -543,7 +380,7 @@ ZENODO_CORPORA = {
 @pytest.mark.parametrize(
     "owner, name",
     [
-        (loaders, "download"),
+        (data, "download"),
         (zipfile.ZipFile, "extractall"),
         (loaders, "youtube_download"),
         (loaders, "export_clip"),
@@ -554,21 +391,20 @@ def test_zenodo_corpora_recover_from_an_interrupted_build(
     monkeypatch, tmp_path, corpus, owner, name
 ):
     build, record = ZENODO_CORPORA[corpus]
-    monkeypatch.setattr(loaders, "download", record())
-    monkeypatch.setattr(loaders, "youtube_download", fake_youtube_download)
+    serve(monkeypatch, record(), fake_youtube_download)
     expected = build(tmp_path / "clean", "audio-only").data
 
     calls = fail_once(monkeypatch, owner, name)
     with pytest.raises(OSError, match="interrupted"):
         build(tmp_path / "root", "audio-only")
     folder = tmp_path / "root" / corpus
-    clips = folder / "audio_clips"
+    clips = folder / "clips"
     if name in ("youtube_download", "export_clip"):
         # The corpus is complete, and only its clip folder is missing.
         assert folder.exists() and not clips.exists()
     else:
         assert not folder.exists()
-    partial = folder / "audio_clips.part"
+    partial = folder / "clips.part"
     kept = {
         path.relative_to(partial): path.stat().st_mtime_ns
         for path in partial.glob("*/*.wav")
@@ -581,8 +417,8 @@ def test_zenodo_corpora_recover_from_an_interrupted_build(
     assert len(data) == len(expected)
     assert sorted(p.relative_to(clips).as_posix() for p in clips.rglob("*.wav")) == (
         sorted(
-            p.relative_to(tmp_path / "clean" / corpus / "audio_clips").as_posix()
-            for p in (tmp_path / "clean" / corpus / "audio_clips").rglob("*.wav")
+            p.relative_to(tmp_path / "clean" / corpus / "clips").as_posix()
+            for p in (tmp_path / "clean" / corpus / "clips").rglob("*.wav")
         )
     )
     # A retried clip build keeps the clips that the failed build already cut.
@@ -593,129 +429,120 @@ def test_zenodo_corpora_recover_from_an_interrupted_build(
 
 def marg_record():
     source = "rafamestre-m-arg_multimodal-argumentation-dataset-851736f"
-    content = zip_archive(
-        {f"{source}/{MARG_BUILD}/final_dataset_0.85.csv": MARG_ROWS.to_csv(index=False)}
-    )
+    rows = MARG_ROWS.to_csv(index=False)
+    content = zip_archive({f"{source}/annotated dataset/aggregated_dataset.csv": rows})
     return lambda url, file_path: file_path.write_bytes(content)
 
 
 @pytest.mark.parametrize(
     "owner, name",
     [
-        (loaders, "download"),
+        (data, "download"),
         (zipfile.ZipFile, "extractall"),
         (loaders.shutil, "copytree"),
     ],
     ids=["download", "extraction", "copy"],
 )
 def test_marg_recovers_from_an_interrupted_download(monkeypatch, tmp_path, owner, name):
-    monkeypatch.setattr(loaders, "download", marg_record())
-    expected = marg(tmp_path / "clean").data
+    serve(monkeypatch, marg_record())
+    expected = marg(tmp_path / "clean", mode="text-only").data
 
     calls = fail_once(monkeypatch, owner, name)
     with pytest.raises(OSError, match="interrupted"):
-        marg(tmp_path / "root")
+        marg(tmp_path / "root", mode="text-only")
     assert not (tmp_path / "root" / "MArg").exists()
 
-    data = marg(tmp_path / "root").data
+    data = marg(tmp_path / "root", mode="text-only").data
     assert len(calls) > 1  # the retry ran the failed step again
-    pd.testing.assert_frame_equal(data, expected)
+    assert data.pair_id.tolist() == expected.pair_id.tolist()
     assert not (tmp_path / "root" / "MArg.part").exists()
 
 
-def write_marg_sources(folder: Path, debates):
-    """The M-Arg source files with one sentence per debate, and two pairs."""
-    data = folder / "data"
-    for name in ("original data", "tokenised text", "timestamps", "split audio"):
-        (data / name).mkdir(parents=True, exist_ok=True)
-    (data / "preprocessed full dataset").mkdir()
-    # The archive ships a feature table, which the build must not mistake for
-    # its own.
-    (data / "preprocessed full dataset" / "full_feature_extraction_dataset.csv").touch()
-    (folder / "annotated dataset").mkdir()
-    contexts = []
-    for timestamp_name, debate in debates.items():
-        stem = re.sub(r"_(part)?\d+_timestamp\.csv$", "", timestamp_name)
-        text = f"Sentence {debate}."
-        # A transcript names each speaker once per paragraph.
-        pd.DataFrame(
-            {"speaker": ["Chris Wallace"], "minute": ["00:00"], "text": [text]}
-        ).to_csv(data / "original data" / f"{stem}.csv", index=False, mode="a")
-        pd.DataFrame([["t0", 0.5, 1.5, text]]).to_csv(
-            data / "timestamps" / timestamp_name, header=False, index=False
-        )
-        (
-            data / "split audio" / (timestamp_name.split("_timestamp")[0] + ".mp3")
-        ).touch()
-        contexts.append({"id": f"n{debate}0000", "context": "Ignore"})
-    pd.DataFrame(contexts).to_csv(
-        data / "preprocessed full dataset" / "dataset_context_definition.csv",
-        index=False,
-    )
-    pd.DataFrame(
-        {
-            "pair_id": [1, 2],
-            "relation": ["support", "attack"],
-            "relation:confidence": [1.0, 0.5],
-            "sentence_1": ["Sentence 00.", "Sentence 01."],
-            "sentence_2": ["Sentence 16.", "Sentence 02."],
-        }
-    ).to_csv(folder / "annotated dataset" / "aggregated_dataset.csv", index=False)
+def test_marg_recovers_from_an_interrupted_clip_build(marg_root, monkeypatch):
+    calls = fail_once(monkeypatch, loaders, "export_clip")
+    with pytest.raises(OSError, match="interrupted"):
+        marg(marg_root)
+    assert not list((marg_root / "MArg").glob("audio_clips*[!t]"))
+    loader = marg(marg_root)
+    assert len(calls) > 1
+    assert len(list(loader.clips_path.iterdir())) == 6
 
 
-def test_marg_builds_its_dataset_from_the_source_files(monkeypatch, tmp_path):
-    from pydub import AudioSegment
-
-    write_marg_sources(tmp_path / "MArg", loaders.MArg.debate_id_map)
-    monkeypatch.setattr(loaders, "split_sentences", lambda text: [text])
-    monkeypatch.setattr(
-        loaders.AudioSegment, "from_mp3", lambda path: AudioSegment.silent(3000)
-    )
-
-    loader = marg(tmp_path)
-    data = loader.data
-    assert list(data.relation) == [1]
-    assert list(data.sentence_1) == ["Sentence 00."]
-    assert [p.name for p in data.sentence_2_audio_path] == ["a160000.wav"]
-    # The clip keeps its start, which is within the buffer, and 2 s after its end.
-    clip = AudioSegment.from_wav(data.sentence_2_audio_path[0])
-    assert len(clip) == 2500
-    features = pd.read_csv(loader.feature_path, dtype={"speaker_id": str})
-    assert list(features.speaker_id.unique()) == ["00"]
-    assert features.context.isna().all()
-
-    # Another confidence reuses the clips and the feature table.
-    monkeypatch.setattr(
-        loaders.AudioSegment,
-        "from_mp3",
-        lambda path: pytest.fail("the clips were cut twice"),
-    )
-    strict = loaders.MArg(
-        task_name="arc", input_mode="text-only", confidence=1.0, base_data_path=tmp_path
-    )
-    assert list(strict.data.sentence_1) == ["Sentence 00."]
-    assert not list((tmp_path / "MArg").rglob("*.part"))
+# The MM-ArgFallacy 2025 dialogues list snippets without a fallacy, whose
+# category is NaN in the released table.
 
 
-def test_marg_clip_settings_build_their_own_clips(monkeypatch, tmp_path):
-    from pydub import AudioSegment
+@pytest.fixture
+def unlabelled_root(fallacy_root):
+    rows = FALLACY_ROWS.copy()
+    rows["fallacy"] = ["AdHominem", np.nan]
+    rows.to_pickle(fallacy_root / "MMUSED-fallacy" / "dataset.pkl")
+    return fallacy_root
 
-    folder = tmp_path / "MArg"
-    write_marg_sources(folder, loaders.MArg.debate_id_map)
-    monkeypatch.setattr(loaders, "split_sentences", lambda text: [text])
-    monkeypatch.setattr(
-        loaders.AudioSegment, "from_mp3", lambda path: AudioSegment.silent(3000)
-    )
-    loader = loaders.MArg(
-        task_name="arc",
-        input_mode="text-only",
-        confidence=0.85,
-        base_data_path=tmp_path,
-        clip_buffer=0.25,
-        sample_rate=8000,
-    )
-    clip = AudioSegment.from_wav(loader.data.sentence_2_audio_path[0])
-    # The sentence spans 0.5 s to 1.5 s.
-    assert len(clip) == 1500
-    assert clip.frame_rate == 8000
-    assert loader.build_path.name == "clips_buffer-0.25_rate-8000"
+
+def test_mmused_fallacy_afc_leaves_out_snippets_without_a_fallacy(unlabelled_root):
+    data = fallacy(unlabelled_root).data
+    assert list(data.snippet) == ["s2 s3"]
+    assert list(data.fallacy) == [2]
+
+
+def test_mmused_fallacy_afd_labels_snippets_without_a_fallacy_zero(unlabelled_root):
+    data = fallacy(unlabelled_root, task="afd").data
+    assert list(data.sentence) == ["s0", "s1", "s2", "s3", "s4", "s5"]
+    assert list(data.label) == [0, 0, 1, 1, 0, 0]
+
+
+def test_mmused_fallacy_afd_keeps_one_row_per_sentence(fallacy_root):
+    # One sentence belongs to a snippet with a fallacy and to one without.
+    rows = pd.concat([FALLACY_ROWS, FALLACY_ROWS.iloc[:1]], ignore_index=True)
+    rows.loc[2, "fallacy"] = np.nan
+    rows.to_pickle(fallacy_root / "MMUSED-fallacy" / "dataset.pkl")
+    data = fallacy(fallacy_root, task="afd").data
+    assert list(data.label) == [0, 0, 1, 1, 0, 1]
+
+
+def test_drop_duplicates_keeps_the_first_annotation_of_an_utterance(mmused_root):
+    rows = pd.concat([MMUSED_ROWS, MMUSED_ROWS.iloc[:1]], ignore_index=True)
+    # The same words in another debate are another utterance.
+    rows.loc[3, "speech"] = "we act"
+    rows.loc[4, "component"] = "O"
+    rows.to_pickle(mmused_root / "MMUSED" / "dataset.pkl")
+
+    def loader(**kwargs):
+        return loaders.MMUSED("asd", "text-only", mmused_root, **kwargs)
+
+    assert len(loader(drop_duplicates=False).data) == 5
+    assert list(loader().data.component) == [1, 1, 0, 1]
+
+
+def test_drop_duplicates_compares_both_sides_of_a_pair(tmp_path):
+    rows = pd.concat([MARG_ROWS, MARG_ROWS.iloc[:1]], ignore_index=True)
+    write_marg(tmp_path / "MArg", rows)
+    assert list(marg(tmp_path, mode="text-only").data.relation) == [1, 2]
+
+
+def test_datasets_name_the_rows_of_their_samples(mmused_root):
+    loader = mmused(mmused_root)
+    assert loader.dataset(loader.data[2:]).rows == [2, 3]
+
+
+def test_drop_duplicates_compares_texts_without_audio():
+    texts = loaders.Toy("toy", "text-only", size=5000).data.text
+    assert len(texts) < 5000
+    assert texts.is_unique
+
+
+def test_archive_url_replaces_the_published_source(monkeypatch, tmp_path):
+    requested = []
+    write_ukdebates(tmp_path / "source")
+    build = ukdebates_download(tmp_path / "source")
+
+    def fake_download(url, file_path):
+        requested.append(url)
+        build(url, file_path)
+
+    serve(monkeypatch, fake_download)
+    mirror = "https://example.org/mirror.tgz"
+    loaders.UKDebates("asd", "text-only", tmp_path / "root", archive_url=mirror)
+    assert requested == [mirror]
+    assert loaders.UKDebates.archive_url != mirror

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MAMKit in forty seconds</title>
+<!-- film.py calls render(seconds) once per frame, so nothing here depends on a clock. -->
+<style>
+:root { --ink: #1b1d3a; --soft: #5b5e7a; --rule: #d9dbea; --brand: #4a51b5; --muted: #a9adcf; --tint: #f3f4fc; }
+* { box-sizing: border-box; margin: 0; }
+body { width: 1920px; height: 1080px; overflow: hidden; background: #fff; color: var(--ink); font: 400 44px/1.35 "Noto Sans", "Open Sans", sans-serif; }
+.slide { position: absolute; inset: 0; padding: 110px 150px; opacity: 0; display: flex; flex-direction: column; justify-content: center; }
+h1, h2 { text-wrap: balance; }
+h1 { font-size: 92px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; }
+h2 { font-size: 68px; line-height: 1.15; font-weight: 700; letter-spacing: -0.015em; margin-bottom: 64px; }
+p { color: var(--soft); }
+.note { position: absolute; left: 150px; right: 150px; bottom: 80px; font-size: 32px; }
+code, pre { font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace; font-variant-ligatures: none; }
+.center { align-items: center; text-align: center; }
+.quote { font-size: 128px; font-weight: 700; letter-spacing: -0.02em; margin: 20px 0 70px; }
+.tag { font-size: 34px; font-weight: 600; color: var(--brand); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 60px; }
+.card { border: 3px solid var(--rule); border-radius: 28px; padding: 44px 52px; }
+.card svg { display: block; width: 100%; height: 300px; margin: 28px 0; }
+.card .words { font-size: 44px; font-weight: 600; }
+.card .verdict { font-size: 48px; font-weight: 700; }
+.curve { fill: none; stroke: var(--brand); stroke-width: 12; stroke-linecap: round; }
+.bars { display: grid; grid-template-columns: 330px 1fr; row-gap: 46px; align-items: center; }
+.bars .label { font-size: 46px; font-weight: 600; }
+.track { display: flex; align-items: center; gap: 28px; }
+.bar { height: 64px; border-radius: 0 8px 8px 0; background: var(--muted); }
+.bar.best { background: var(--brand); }
+.value { font-size: 46px; font-weight: 700; white-space: nowrap; }
+.value small { font-size: 34px; font-weight: 400; color: var(--soft); }
+pre { font-size: 46px; line-height: 1.6; background: var(--tint); border-radius: 24px; padding: 44px 56px; margin-bottom: 60px; }
+.parts { display: grid; grid-template-columns: repeat(5, 1fr); gap: 26px; }
+.part { border: 3px solid var(--brand); border-radius: 20px; padding: 30px 26px; }
+.part b { display: block; font-size: 38px; }
+.part span { font-size: 29px; color: var(--soft); line-height: 1.3; display: block; margin-top: 8px; }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 80px; }
+.facts b { display: block; font-size: 170px; line-height: 1; color: var(--brand); letter-spacing: -0.03em; }
+.facts span { display: block; margin-top: 22px; font-size: 42px; line-height: 1.3; }
+</style>
+</head>
+<body>
+<section class="slide center"><img src="../../figures/mamkit-logo-image.png" width="980" alt="MAMKit">
+  <h1 style="margin-top:50px">Does the voice change the argument?</h1></section>
+
+<section class="slide center"><div class="tag">Transcript</div>
+  <div class="quote">“we will cut taxes in 2031”</div>
+  <h1 style="font-size:64px" data-in="1.4">A claim, or not?</h1>
+  <p style="margin-top:22px" data-in="2.4">The words alone do not say.</p></section>
+
+<section class="slide"><h2>Same words, different voice</h2>
+  <div class="pair">
+    <div class="card"><div class="words">“we will cut taxes in 2031”</div>
+      <svg viewBox="0 0 660 300"><path class="curve" pathLength="1" d="M20 40 L640 260"/></svg>
+      <div class="verdict" data-in="2.6">Falling pitch: a claim</div></div>
+    <div class="card"><div class="words">“we will cut taxes in 2031”</div>
+      <svg viewBox="0 0 660 300"><path class="curve" pathLength="1" d="M20 260 L640 40"/></svg>
+      <div class="verdict" data-in="5.2">Rising pitch: not a claim</div></div>
+  </div>
+  <p class="note">Synthetic clips from the corpus of the tutorial.</p></section>
+
+<section class="slide"><h2>Reading and listening beat either one alone</h2>
+  <div class="bars" id="bars"></div>
+  <p class="note">Test macro F1, mean ± standard deviation over 3 seeds, on the synthetic corpus of the tutorial.</p></section>
+
+<section class="slide"><h2>An experiment is one key</h2>
+<pre>task = Registry.from_key(BOTH_TASK)
+results = task.run()</pre>
+  <div class="parts">
+    <div class="part" data-in="1.2"><b>Corpus</b><span>what to classify</span></div>
+    <div class="part" data-in="1.5"><b>Split</b><span>how to evaluate</span></div>
+    <div class="part" data-in="1.8"><b>Features</b><span>text and audio</span></div>
+    <div class="part" data-in="2.1"><b>Model</b><span>encoder and fusion</span></div>
+    <div class="part" data-in="2.4"><b>Metrics</b><span>how to score</span></div>
+  </div>
+  <p class="note" data-in="3.2">Each part is a key too, so a new corpus or model is a change of key.</p></section>
+
+<section class="slide"><h2>Ready to run on political debates</h2>
+  <div class="facts">
+    <div data-in="0.6"><b>4</b><span>corpora with transcripts and speech</span></div>
+    <div data-in="1.2"><b>5</b><span>tasks, from claims to fallacies</span></div>
+    <div data-in="1.8"><b id="experiments"></b><span>registered experiments</span></div>
+  </div></section>
+
+<section class="slide center"><img src="../../figures/mamkit-logo-image.png" width="860" alt="MAMKit">
+  <pre style="margin:70px 0 46px">pip install mamkit</pre>
+  <p>nlp-unibo.github.io/mamkit</p></section>
+
+<script>
+const slides = [...document.querySelectorAll(".slide")];
+const SECONDS = [4, 5, 7.5, 6.5, 7, 5.5, 5], FADE = 0.5;
+const starts = SECONDS.map((_, i) => SECONDS.slice(0, i).reduce((a, b) => a + b, 0));
+const TOTAL = SECONDS.reduce((a, b) => a + b, 0);
+// Each clip lasts half a second and plays twice while its curve is drawn.
+const CLIP = 0.5, PLAYS = [[1.2, 2.0], [3.8, 4.6]];
+const SOUNDS = PLAYS.map((times) => times.map((time) => starts[2] + time));
+const clamp = (x) => Math.min(1, Math.max(0, x));
+const ease = (x) => 1 - (1 - clamp(x)) ** 3;
+
+function load(data) {
+    document.getElementById("experiments").textContent = data.experiments;
+    document.getElementById("bars").innerHTML = data.scores.map(([mode, mean, std]) => `
+        <div class="label">${{"text-only": "Text", "audio-only": "Audio", "text-audio": "Text + audio"}[mode]}</div>
+        <div class="track"><div class="bar ${mode === "text-audio" ? "best" : ""}" data-value="${mean}"></div>
+        <div class="value">${mean} <small>± ${std}</small></div></div>`).join("");
+}
+
+/** Draws the film at one time, and returns a string that names the picture. */
+function render(time) {
+    const state = [];
+    slides.forEach((slide, i) => {
+        const local = time - starts[i], last = i === slides.length - 1;
+        // A slide fades in after the previous one has faded out.
+        const opacity = Math.min(i ? ease(local / FADE) : +(local >= 0), last ? 1 : clamp((SECONDS[i] - local) / (FADE / 2)));
+        slide.style.opacity = local < 0 ? 0 : opacity;
+        if (local < 0 || local > SECONDS[i]) return;
+        state.push(i, opacity.toFixed(3));
+        slide.querySelectorAll("[data-in]").forEach((element) => {
+            element.style.opacity = ease((local - element.dataset.in) / 0.4);
+            state.push((+element.style.opacity).toFixed(3));
+        });
+        slide.querySelectorAll(".curve").forEach((curve, side) => {
+            const start = PLAYS[side].filter((play) => play <= local).pop();
+            const drawn = start === undefined ? 0 : clamp((local - start) / CLIP);
+            curve.style.strokeDasharray = `${drawn} 2`;
+            curve.style.visibility = drawn ? "visible" : "hidden";
+            state.push(drawn.toFixed(3));
+        });
+        slide.querySelectorAll(".bar").forEach((bar, row) => {
+            const grown = ease((local - 0.7 - 0.5 * row) / 0.9);
+            // The track leaves room for the value, so that 1.0 spans 900 pixels.
+            bar.style.width = `${grown * bar.dataset.value * 900}px`;
+            bar.nextElementSibling.style.opacity = clamp(grown * 4 - 3);
+            state.push(grown.toFixed(3));
+        });
+    });
+    return state.join(" ");
+}
+</script>
+</body>
+</html>

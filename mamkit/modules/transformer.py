@@ -37,75 +37,46 @@ class PositionalEncoding(nn.Module):
 
 
 class CustomScaleDotProductAttention(nn.Module):
-    """
-    compute scale dot product attention
+    """Scaled dot-product attention over text tokens followed by audio frames.
 
-    Query : given sentence that we focused on (decoder)
-    Key : every sentence to check relationship with Qeury(encoder)
-    Value : every sentence same with Key (encoder)
+    The attention weights of each modality are rescaled by its share of the
+    valid positions, so that a long clip does not outweigh a short text.
     """
 
     def __init__(self):
-        super(CustomScaleDotProductAttention, self).__init__()
+        super().__init__()
         self.softmax = nn.Softmax(dim=-1)
 
     def forward(self, q, k, v, text_mask, audio_mask):
         """
         Args:
-            q: query (decoder)
-            k: key (encoder)
-            v: value (encoder)
-            text_mask: mask for text sequence
-            audio_mask: mask for audio sequence
+            q: queries of shape [bs, heads, T, d]
+            k: keys of shape [bs, heads, T, d]
+            v: values of shape [bs, heads, T, d]
+            text_mask: mask of the text tokens, of shape [bs, T_text]
+            audio_mask: mask of the audio frames, of shape [bs, T_audio]
         """
-        # [batch_size, head, length, d_tensor]
-        d_tensor = k.size(-1)
+        score = (q @ k.transpose(2, 3)) / math.sqrt(k.size(-1))
 
-        # 1. dot product Query with Key^T to compute similarity
-        k_t = k.transpose(2, 3)  # transpose
-        score = (q @ k_t) / math.sqrt(d_tensor)  # scaled dot product
-        ## score dimension: (batch, n_heads, length, length)
-
-        # 2. apply masking (opt)
-        padding_mask = torch.cat((text_mask, audio_mask), dim=1).unsqueeze(1)
-        ## padding_mask is now (batch, 1, seq_length)
-        score = score.masked_fill(
-            padding_mask.unsqueeze(-1) == 0, -10_000
-        )  # padding_mask applied = (batch, 1, seq_length, 1)
-        score = score.masked_fill(
-            padding_mask.unsqueeze(1) == 0, -10_000
-        )  # padding_mask applied = (batch, 1, 1, seq_length)
-
-        # 3. pass them softmax to make [0, 1] range
+        # Mask the padded queries and the padded keys.
+        padding_mask = torch.cat((text_mask, audio_mask), dim=1)[:, None, :]
+        score = score.masked_fill(padding_mask.unsqueeze(-1) == 0, -10_000)
+        score = score.masked_fill(padding_mask.unsqueeze(1) == 0, -10_000)
         score = self.softmax(score)
 
-        # 4. multipy score with attention coefficients
-        text_lengths = torch.sum(text_mask, dim=1)
-        audio_lengths = torch.sum(audio_mask, dim=1)
-        ## text_length and audio_length dimension = (batch,)
-
+        # One coefficient per modality, of shape [bs, 1].
+        text_lengths = text_mask.sum(dim=1, keepdim=True)
+        audio_lengths = audio_mask.sum(dim=1, keepdim=True)
         total_lengths = text_lengths + audio_lengths
-        ## total_lengths dimension = (batch,)
-
-        text_coefficients = (total_lengths / (2 * text_lengths)).unsqueeze(-1)
-        audio_coefficients = (total_lengths / (2 * audio_lengths)).unsqueeze(-1)
-        ## text_coefficients and audio_coefficients dimension = (batch, 1)
-
-        text_weights = text_mask * text_coefficients
-        audio_weights = audio_mask * audio_coefficients
-        ## text_weights dimension = (batch, text_sequence_length)
-        ## audio_weights dimension = (batch, audio_sequence_length)
-
-        attention_coefficients = (
-            torch.cat((text_weights, audio_weights), dim=1).unsqueeze(1).unsqueeze(1)
+        coefficients = torch.cat(
+            (
+                text_mask * (total_lengths / (2 * text_lengths)),
+                audio_mask * (total_lengths / (2 * audio_lengths)),
+            ),
+            dim=1,
         )
-        ## attention_coefficients dimension = (batch, 1, 1, total_sequence_length)
-        score = score * attention_coefficients
-
-        # 5. multiply with Value
-        v = score @ v
-
-        return v, score
+        score = score * coefficients[:, None, None, :]
+        return score @ v, score
 
 
 class CustomMultiHeadAttention(nn.Module):
@@ -119,7 +90,7 @@ class CustomMultiHeadAttention(nn.Module):
             d_model: dimension of model
             n_head: number of heads
         """
-        super(CustomMultiHeadAttention, self).__init__()
+        super().__init__()
         self.n_head = n_head
         self.attention = CustomScaleDotProductAttention()
         self.w_q = nn.Linear(d_model, d_model)
@@ -159,10 +130,7 @@ class CustomMultiHeadAttention(nn.Module):
 
         batch_size, length, d_model = tensor.size()
         d_tensor = d_model // self.n_head
-        tensor = tensor.view(batch_size, length, self.n_head, d_tensor).transpose(1, 2)
-        # it is similar with group convolution (split by number of heads)
-
-        return tensor
+        return tensor.view(batch_size, length, self.n_head, d_tensor).transpose(1, 2)
 
     def concat(self, tensor):
         """
@@ -177,36 +145,6 @@ class CustomMultiHeadAttention(nn.Module):
         return tensor
 
 
-class LayerNorm(nn.Module):
-    """
-    Layer Normalization Class
-    """
-
-    def __init__(self, d_model, eps=1e-12):
-        """
-        Args:
-            d_model: dimension of model
-            eps: epsilon added to the variance
-        """
-        super(LayerNorm, self).__init__()
-        self.gamma = nn.Parameter(torch.ones(d_model))
-        self.beta = nn.Parameter(torch.zeros(d_model))
-        self.eps = eps
-
-    def forward(self, x):
-        """
-        Args:
-            x: input tensor
-        """
-        mean = x.mean(-1, keepdim=True)
-        var = x.var(-1, unbiased=False, keepdim=True)
-        # '-1' means last dimension.
-
-        out = (x - mean) / torch.sqrt(var + self.eps)
-        out = self.gamma * out + self.beta
-        return out
-
-
 class PositionwiseFeedForward(nn.Module):
     """
     Position-wise Feed Forward Layer
@@ -219,7 +157,7 @@ class PositionwiseFeedForward(nn.Module):
             hidden: dimension of hidden layer
             drop_prob: dropout rate
         """
-        super(PositionwiseFeedForward, self).__init__()
+        super().__init__()
         self.linear1 = nn.Linear(d_model, hidden)
         self.linear2 = nn.Linear(hidden, d_model)
         self.relu = nn.ReLU()
@@ -250,15 +188,15 @@ class CustomEncoderLayer(nn.Module):
             n_head: number of heads
             drop_prob: dropout rate
         """
-        super(CustomEncoderLayer, self).__init__()
+        super().__init__()
         self.attention = CustomMultiHeadAttention(d_model=d_model, n_head=n_head)
-        self.norm1 = LayerNorm(d_model=d_model)
+        self.norm1 = nn.LayerNorm(d_model, eps=1e-12)
         self.dropout1 = nn.Dropout(p=drop_prob)
 
         self.ffn = PositionwiseFeedForward(
             d_model=d_model, hidden=ffn_hidden, drop_prob=drop_prob
         )
-        self.norm2 = LayerNorm(d_model=d_model)
+        self.norm2 = nn.LayerNorm(d_model, eps=1e-12)
         self.dropout2 = nn.Dropout(p=drop_prob)
 
     def forward(self, x, text_mask, audio_mask):

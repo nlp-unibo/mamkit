@@ -1,8 +1,20 @@
 Configurations
 ==============
 
-``mamkit.configurations.keys`` holds every ``RegistrationKey`` that the configuration modules register, so a script imports a key from one place.
-The experiments of the MAMKit paper are registered in ``mamkit.configurations.experiments``, one module per corpus.
+Each module of ``mamkit.configurations`` declares the keys that it registers, so a script imports a key from the module of its kind.
+For example, ``COLUMN_SPLIT`` lives in ``mamkit.configurations.splits`` and ``MACRO_F1_2_CLASSES`` in ``mamkit.configurations.metrics``.
+The modules ``models`` and ``tasks`` hold configuration classes only.
+``loaders`` also registers one loader per corpus, task, and input mode, which are the tags of its key.
+
+The published experiments are registered in ``mamkit.configurations.experiments``, one module per paper:
+
+1. ``parts`` holds the featurizers and the encoders that experiments share.
+2. ``mancini_2022``, ``mamkit_2024``, and ``argfallacy_2025`` register the models and the tasks of each paper. They state the split, the metrics, and the class weights of each corpus.
+3. ``toy`` registers the task that checks a setup, ``TOY_TASK``.
+
+The task of an experiment has no constant of its own.
+Its tags name the corpus, the task, the input mode, the model family, and the paper.
+A script selects it with ``Registry.retrieve_keys``, or builds its key from these tags.
 
 Every registration
 ------------------
@@ -28,10 +40,7 @@ Writing registrations of your own, in a package beside MAMKit, is :doc:`../tutor
 API
 ---
 
-.. automodule:: mamkit.configurations.keys
-   :members:
-
-.. automodule:: mamkit.configurations.datasets
+.. automodule:: mamkit.configurations.loaders
    :members:
 
 .. automodule:: mamkit.configurations.splits
@@ -47,4 +56,16 @@ API
    :members:
 
 .. automodule:: mamkit.configurations.tasks
+   :members:
+
+.. automodule:: mamkit.configurations.experiments.parts
+   :members:
+
+.. automodule:: mamkit.configurations.experiments.mancini_2022
+
+.. automodule:: mamkit.configurations.experiments.mamkit_2024
+
+.. automodule:: mamkit.configurations.experiments.argfallacy_2025
+
+.. automodule:: mamkit.configurations.experiments.toy
    :members:

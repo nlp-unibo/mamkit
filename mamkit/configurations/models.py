@@ -1,19 +1,16 @@
-"""Encoder and model registrations."""
+"""Configurations of the encoders and the models."""
 
 from typing import List
 
-from cinnamon.configuration import Configuration, Param
-from cinnamon.registry import RegistrationKey, register_class
-
-from mamkit.configurations.keys import TOY_CLASSIFIER, TOY_TEXT_BILSTM
+from cinnamon.configuration import Configuration, Param, condition
+from cinnamon.registry import RegistrationKey
 
 
-@register_class(key=TOY_TEXT_BILSTM, component="mamkit.components.encoders.TextBiLSTM")
 class TextBiLSTMConfig(Configuration):
     """A BiLSTM stack over token embeddings."""
 
-    embedding_dim: int = Param(16, ge=1)
-    lstm_weights: List[int] = Param([8], description="Hidden size of each layer")
+    embedding_dim: int = Param(ge=1)
+    lstm_weights: List[int] = Param(description="Hidden size of each layer")
     dropout_rate: float = Param(0.0, ge=0.0, le=1.0)
 
 
@@ -28,41 +25,42 @@ class TextPoolConfig(Configuration):
     dropout_rate: float = Param(0.0, ge=0.0, le=1.0)
 
 
-class AudioBiLSTMConfig(Configuration):
-    embedding_dim: int = Param(ge=1)
-    lstm_weights: List[int] = Param(description="Hidden size of each layer")
-    dropout_rate: float = Param(0.0, ge=0.0, le=1.0)
+class AudioBiLSTMConfig(TextBiLSTMConfig):
+    """A BiLSTM stack over audio frames, with the same fields."""
 
 
-class AudioTransformerConfig(Configuration):
+class AttentionConfig(Configuration):
+    """Fields of the encoders with attention layers."""
+
     embedding_dim: int = Param(ge=1)
-    n_heads: int = Param(ge=1)
     ffn_dim: int = Param(ge=1)
+    n_heads: int = Param(ge=1, description="Attention heads of each layer")
+    positional_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
+
+    @condition
+    def heads_divide_embedding_dim(self) -> bool:
+        """Every attention head reads the same share of the embedding."""
+        return self.embedding_dim % self.n_heads == 0
+
+
+class AudioTransformerConfig(AttentionConfig):
     n_layers: int = Param(1, ge=1)
     dropout_rate: float = Param(0.0, ge=0.0, le=1.0)
     encoder_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
-    positional_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
 
 
-class CSAConfig(Configuration):
-    embedding_dim: int = Param(ge=1)
-    ffn_dim: int = Param(ge=1)
-    n_heads: int = Param(ge=1)
+class CSAConfig(AttentionConfig):
     n_layers: int = Param(1, ge=1)
     encoder_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
     text_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
     audio_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
-    positional_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
 
 
-class MulTAConfig(Configuration):
-    embedding_dim: int = Param(ge=1)
-    ffn_dim: int = Param(ge=1)
+class MulTAConfig(AttentionConfig):
     n_blocks: int = Param(ge=1)
-    n_heads: int = Param(4, ge=1, description="Attention heads of each block")
+    n_heads: int = Param(4)
     text_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
     audio_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
-    positional_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
     ffn_dropout_rate: float = Param(0.1, ge=0.0, le=1.0)
 
 
@@ -76,13 +74,17 @@ class EnsembleConfig(Configuration):
     lower_bound: float = Param(0.3, ge=0.0, le=1.0)
     upper_bound: float = Param(0.7, ge=0.0, le=1.0)
 
+    @condition
+    def bounds_are_ordered(self) -> bool:
+        """The text coefficient ranges from the lower to the upper bound."""
+        return self.lower_bound <= self.upper_bound
 
-@register_class(key=TOY_CLASSIFIER, component="mamkit.components.models.Classifier")
+
 class ClassifierConfig(Configuration):
     """An encoder followed by linear layers separated by ReLU."""
 
-    encoder: RegistrationKey = Param(TOY_TEXT_BILSTM)
+    encoder: RegistrationKey = Param(description="Encoder of one side")
     head: List[int] = Param(
-        [2], description="Width of each linear layer; the last is the class count"
+        description="Width of each linear layer; the last is the class count"
     )
     pair: bool = Param(False, description="Encode sides a and b and concatenate")

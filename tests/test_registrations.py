@@ -7,17 +7,27 @@ back from the registry, described with the field names of the legacy
 configuration, and compared with ``tests/golden/configs.json``.
 """
 
+import importlib
 import json
+import pkgutil
 import re
-from pathlib import Path
 
 import pytest
 import torch as th
-from cinnamon.registry import Registry
+from cinnamon.registry import RegistrationKey, Registry
 from conftest import GOLDEN
 
 import mamkit
+import mamkit.configurations
 from mamkit.components.lightning import import_path
+from mamkit.configurations.experiments.toy import TOY_TASK, ToyConfig, ToyTaskConfig
+from mamkit.configurations.loaders import MMUSEDConfig
+from mamkit.configurations.metrics import BINARY_F1, MACRO_F1_2_CLASSES
+from mamkit.configurations.models import ClassifierConfig, CSAConfig, EnsembleConfig
+from mamkit.configurations.splits import (
+    MMUSED_FALLACY_DIALOGUE_FOLDS_SPLIT,
+    MMUSED_FALLACY_MM_ARGFALLACY_2025_SPLIT,
+)
 from mamkit.modules.transformer import CustomEncoder, PositionalEncoding
 
 LEGACY = json.loads((GOLDEN / "configs.json").read_text())
@@ -37,13 +47,6 @@ SKIPPED = {
     # and gives the head 512, so the configuration cannot run.
     "text.BiLSTMConfig:marg:text-only:arc:mancini-et-al-2022",
 }
-
-
-@pytest.fixture(scope="module")
-def registry():
-    valid, invalid = Registry.build(directory=Path(mamkit.__file__).parent)
-    assert not invalid
-    return valid
 
 
 def task_key(registry, label):
@@ -121,7 +124,8 @@ def describe(label, key) -> dict:
         "optimizer_args": task.optimizer_args,
         "loss_function": {
             "loss": task.loss.rsplit(".", 1)[-1],
-            "weight": task.class_weights,
+            # The legacy weights were numbers of an earlier version of each corpus.
+            "weight": task.class_weights == "balanced",
         },
     }
     if text is not None and "embedding_model" in text.model_dump():
@@ -246,7 +250,12 @@ def describe_encoders(family, view, parts):
             first.encoder_dropout_rate,
         )
         view.update(
-            transformer=repr(module),
+            # The legacy layer had the same epsilon and showed no field.
+            transformer=repr(module).replace(
+                f"LayerNorm(({first.embedding_dim},), eps=1e-12, "
+                "elementwise_affine=True, bias=True)",
+                "LayerNorm()",
+            ),
             positional_encoder=positional(first.embedding_dim),
             text_dropout_rate=first.text_dropout_rate,
             audio_dropout_rate=first.audio_dropout_rate,
@@ -274,6 +283,12 @@ def test_every_buildable_legacy_key_is_registered():
 def test_registration_matches_legacy_configuration(registry, label):
     view = describe(label, task_key(registry, label))
     legacy = dict(LEGACY[label])
+    loss = legacy["loss_function"]
+    legacy["loss_function"] = {**loss, "weight": loss["weight"] is not None}
+    if "mmused-fallacy" in label:
+        # The fallacy tasks ran one seed. They now run three, as the others do.
+        assert legacy["seeds"] == [42]
+        legacy["seeds"] = [42, 2024, 666]
     assert import_path(view.pop("optimizer")) is import_path(legacy.pop("optimizer"))
     # An empty argument dictionary and None both pass no arguments.
     view, legacy = (
@@ -338,3 +353,131 @@ def test_mfcc_encoders_read_the_mfcc_width(registry):
         assert parts[-1].embedding_dim == width, key
         checked += 1
     assert checked == 15
+
+
+def test_encoders_match_the_pretrained_model_of_their_features(registry):
+    checked = 0
+    for key in registry:
+        if key.name != "task" or key == TOY_TASK:
+            continue
+        task = config(key)
+        model = config(task.model)
+        if isinstance(model, EnsembleConfig):
+            children = [config(model.text).encoder, config(model.audio).encoder]
+        else:
+            encoder = config(model.encoder)
+            children = getattr(encoder, "encoders", [model.encoder])
+        for child in children:
+            component = Registry.retrieve_configuration_info(child).component
+            if component.endswith(".TextTransformer"):
+                # The tokenizer and the encoder name the same card.
+                assert config(child).model_card == config(task.text).model_card, key
+                checked += 1
+            elif component.endswith(
+                (".CSA", ".MulTA", ".TextPool", ".AudioTransformer")
+            ):
+                # Every registered card returns embeddings of width 768.
+                assert config(child).embedding_dim == 768, key
+                checked += 1
+    assert checked > 80
+
+
+def test_no_metric_of_an_experiment_is_an_accuracy(registry):
+    # #4: the demos averaged F1 over samples, which is the accuracy. A model that
+    # predicts the majority class only shows the difference.
+    scores = {}
+    for key in registry:
+        if key.name == "metric":
+            labels = th.tensor([0] * 8 + [1] * 2)
+            predictions = th.zeros(10, dtype=th.long)
+            scores[key] = Registry.from_key(key)(predictions, labels).item()
+            assert scores[key] < 0.5, key
+    used = {
+        metric
+        for key in registry
+        if key.name == "task"
+        for metric in config(key).metrics.values()
+    }
+    assert used == set(scores)
+
+
+def test_shared_task_experiments_use_its_split_and_both_scores(registry):
+    # They were registered on the folds of the other fallacy task.
+    tasks = [config(k) for k in registry if k.name == "task" and "afd" in k.tags]
+    assert len(tasks) == 6
+    for task in tasks:
+        assert task.split == MMUSED_FALLACY_MM_ARGFALLACY_2025_SPLIT
+        assert task.metrics == {"f1": MACRO_F1_2_CLASSES, "binary_f1": BINARY_F1}
+
+
+def test_fallacy_classification_uses_folds_that_hold_every_fallacy(registry):
+    tasks = [config(k) for k in registry if k.name == "task" and "afc" in k.tags]
+    assert tasks
+    assert {task.split for task in tasks} == {MMUSED_FALLACY_DIALOGUE_FOLDS_SPLIT}
+
+
+def test_every_part_is_registered_once(registry):
+    seen = {}
+    for key in registry:
+        # A derived key can equal a declared one, since no task can name it.
+        if key.name not in ("task", "model") and not key.compound_tags:
+            component = Registry.retrieve_configuration_info(key).component
+            seen.setdefault((component, repr(config(key).values)), []).append(key)
+    assert len(seen) > 80
+    assert not [keys for keys in seen.values() if len(keys) > 1]
+
+
+def test_a_classifier_needs_an_encoder():
+    # The encoder was the one of the toy task unless a registration set another.
+    with pytest.raises(ValueError, match="encoder"):
+        ClassifierConfig(head=[2])
+
+
+def test_every_declared_key_is_registered(registry):
+    """A key constant that no registration uses resolves to nothing."""
+    declared = {}
+    for module in pkgutil.walk_packages(
+        mamkit.configurations.__path__, prefix="mamkit.configurations."
+    ):
+        for name, value in vars(importlib.import_module(module.name)).items():
+            if isinstance(value, RegistrationKey):
+                declared[name] = value
+    assert len(declared) > 20
+    assert not {name for name, key in declared.items() if key not in registry}
+
+
+def test_configurations_reject_unknown_input_modes_and_tasks():
+    with pytest.raises(ValueError, match="input_mode"):
+        ToyConfig(input_mode="video")
+    with pytest.raises(ValueError, match="task_name"):
+        MMUSEDConfig(task_name="afc")
+
+
+def test_attention_heads_must_divide_the_embedding():
+    assert CSAConfig(embedding_dim=8, ffn_dim=8, n_heads=4).validate_conditions()
+    result = CSAConfig(embedding_dim=8, ffn_dim=8, n_heads=3).validate_conditions(
+        strict=False
+    )
+    assert "heads_divide_embedding_dim" in result.error_message
+
+
+def test_ensemble_bounds_must_be_ordered():
+    bounds = {"lower_bound": 0.7, "upper_bound": 0.3}
+    result = EnsembleConfig(text=TOY_TASK, audio=TOY_TASK, **bounds)
+    assert not result.validate_conditions(strict=False).passed
+
+
+@pytest.mark.parametrize(
+    "mode, text, passed",
+    [
+        ("text-only", True, True),
+        ("text-only", False, False),
+        ("audio-only", True, False),
+    ],
+)
+def test_task_featurizers_must_match_the_input_mode(registry, mode, text, passed):
+    task = ToyTaskConfig() if text else ToyTaskConfig(text=None)
+    # Resolution hands a condition the configuration behind each key.
+    task = task.model_copy()
+    object.__setattr__(task, "loader", ToyConfig(input_mode=mode))
+    assert task.featurizers_match_input_mode() is passed

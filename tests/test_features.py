@@ -95,6 +95,29 @@ def test_mfcc_audio_writes_its_cache_only_when_it_grows(
     assert not (tmp_path / "mfccs.pkl.part").exists()
 
 
+def test_pool_frames_averages_consecutive_rows():
+    rows = np.array([[1, 10], [3, 30], [5, 50], [7, 70]], dtype=np.float32)
+    assert features.pool_frames(rows, 2).tolist() == [[2, 20], [6, 60]]
+    assert features.pool_frames(rows, 1).tolist() == rows.tolist()
+    # Zeros complete the last group: (7 + 0 + 0) / 3.
+    np.testing.assert_allclose(
+        features.pool_frames(rows, 3), [[3, 30], [7 / 3, 70 / 3]], rtol=1e-6
+    )
+    np.testing.assert_allclose(features.pool_frames(rows, 8), [[2, 20]])
+
+
+def test_mfcc_audio_applies_its_pooling_sizes_in_turn(audio_files):
+    def frames(sizes):
+        return features.MFCCAudio(
+            mfccs=13, pooling_sizes=sizes, normalize=False
+        ).transform([audio_files["long"]])[0]
+
+    every = frames(None)
+    twice = features.pool_frames(features.pool_frames(every, 5), 2)
+    np.testing.assert_array_equal(frames([5, 2]), twice)
+    assert len(twice) == -(-len(every) // 10)
+
+
 class Counting(features.CachedFeaturizer):
     """Records every input it encodes."""
 
@@ -102,9 +125,9 @@ class Counting(features.CachedFeaturizer):
         super().__init__()
         self.encoded = []
 
-    def encode(self, inputs):
-        self.encoded += inputs
-        return [len(value) for value in inputs]
+    def encode(self, value):
+        self.encoded.append(value)
+        return len(value)
 
 
 def test_cached_featurizer_encodes_each_distinct_input_once(audio_files):
@@ -164,6 +187,21 @@ def test_encoded_audio_downsamples(audio_files):
     )
 
 
+def test_encoded_audio_resamples_to_its_rate(audio_files):
+    # Half a second at 22.05 kHz gives as many frames as at 16 kHz.
+    short, resampled = encoded_audio().transform(
+        [audio_files["short"], audio_files["resampled"]]
+    )
+    assert len(short) == len(resampled)
+
+
+def test_encoded_audio_averages_the_frames_of_a_clip(audio_files):
+    [frames] = encoded_audio().transform([audio_files["short"]])
+    [mean] = encoded_audio(aggregate=True).transform([audio_files["short"]])
+    assert mean.shape == (1, frames.shape[1])
+    np.testing.assert_allclose(mean[0], frames.mean(axis=0), rtol=1e-6)
+
+
 def test_encoded_audio_reads_hubert_through_its_feature_extractor(audio_files):
     featurizer = features.EncodedAudio(model_card=HUBERT, sampling_rate=16_000)
     same(
@@ -213,7 +251,18 @@ class Upper(features.Featurizer):
         return [text.upper() for text in inputs]
 
     def collate(self, inputs):
-        return list(inputs)
+        # The code of the first letter of each text.
+        return {"inputs": th.tensor([[ord(text[0])] for text in inputs])}
+
+
+def codes(letters: str) -> dict:
+    return {"text": {"inputs": [[ord(letter)] for letter in letters]}}
+
+
+def lists(tree):
+    if isinstance(tree, dict):
+        return {key: lists(value) for key, value in tree.items()}
+    return tree.tolist()
 
 
 def pair_dataset():
@@ -235,8 +284,53 @@ def test_transform_and_collate_keep_the_pair_layout():
     dataset = features.transform(pair_dataset(), featurizers)
     assert dataset.inputs == {"a": {"text": ["A", "B"]}, "b": {"text": ["C", "D"]}}
     batch, labels = features.collate([dataset[0], dataset[1]], featurizers)
-    assert batch == {"a": {"text": ["A", "B"]}, "b": {"text": ["C", "D"]}}
+    assert lists(batch) == {
+        "a": {**codes("AB"), "context": codes("XY")},
+        "b": {**codes("CD"), "context": codes("ZW")},
+    }
     assert labels.tolist() == [0, 1]
+
+
+def test_a_context_is_featurized_like_an_input():
+    featurizers = {"text": features.VocabularyText()}
+    texts = ["the cat sat", "the dog", "a cat"]
+    contexts = ["a dog sat", "", "  "]
+    dataset = MAMDataset({"text": texts}, [0, 1, 0], context={"text": contexts})
+    features.fit(dataset, featurizers)
+    dataset = features.transform(dataset, featurizers)
+    assert dataset.context == {"text": ["a dog sat", None, None]}
+
+    batch, _ = features.collate([dataset[0], dataset[1]], featurizers)
+    context = batch["context"]["text"]
+    expected = featurizers["text"].collate(["a dog sat"])
+    assert th.equal(context["inputs"][:1], expected["inputs"])
+    # An empty context is zeros without any valid position.
+    assert context["input_mask"].tolist() == [[1, 1, 1], [0, 0, 0]]
+    assert context["inputs"][1].tolist() == [0, 0, 0]
+    # A batch of empty contexts keeps the shape and the type of the others.
+    batch, _ = features.collate([dataset[1], dataset[2]], featurizers)
+    context = batch["context"]["text"]
+    assert context["inputs"].dtype == expected["inputs"].dtype
+    assert context["inputs"].tolist() == context["input_mask"].tolist() == [[0, 0]] * 2
+
+
+def test_an_audio_context_joins_its_clips_and_can_be_empty(audio_files):
+    featurizers = {"audio": features.MFCCAudio(mfccs=13)}
+    clips = [audio_files["short"], audio_files["long"]]
+    dataset = MAMDataset({"audio": clips}, [0, 1], context={"audio": [[], clips]})
+    dataset = features.transform(dataset, featurizers)
+    batch, _ = features.collate([dataset[0], dataset[1]], featurizers)
+    context = batch["context"]["audio"]
+    [joined] = featurizers["audio"].transform([clips])
+    assert context["input_mask"].sum(dim=1).tolist() == [0, len(joined)]
+    assert context["inputs"].shape[2] == batch["audio"]["inputs"].shape[2]
+    np.testing.assert_allclose(context["inputs"][1], joined, rtol=1e-5)
+
+
+def test_samples_without_a_context_have_no_context():
+    featurizers = {"text": Upper()}
+    dataset = MAMDataset({"text": ["a"]}, [0])
+    assert lists(features.collate([dataset[0]], featurizers)[0]) == codes("a")
 
 
 def test_padded_tokens_do_not_change_text_bilstm_logits():
@@ -276,3 +370,11 @@ def test_mfcc_audio_ignores_features_of_an_older_layout(audio_files):
     featurizer.cache = {old_key: np.zeros(1)}
     [recomputed] = featurizer.transform([audio_files["short"]])
     np.testing.assert_array_equal(recomputed, expected)
+
+
+def test_encoded_featurizers_take_their_device_as_an_argument(monkeypatch):
+    monkeypatch.setattr(features.th.cuda, "is_available", lambda: True)
+    assert features.EncodedText(model_card=BERT).device.type == "cuda"
+    assert encoded_audio(device="cpu").device.type == "cpu"
+    monkeypatch.setattr(features.th.cuda, "is_available", lambda: False)
+    assert encoded_audio().device.type == "cpu"
