@@ -151,7 +151,9 @@ class UKDebates(DownloadedLoader):
 
     folder_name = "UKDebates"
     tasks = ("asd",)
-    archive_url = "http://argumentationmining.disi.unibo.it/dataset_aaai2016.tgz"
+    archive_url = (
+        "https://zenodo.org/api/records/25722319/files/dataset_aaai2016.tgz/content"
+    )
     speakers = ("Miliband", "Clegg", "Cameron")
 
     def download(self, target: Path):

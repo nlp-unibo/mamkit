@@ -54,8 +54,7 @@ The audio featurizers resample any other rate when they read a clip.
 Every loader that downloads a corpus extends ``DownloadedLoader``.
 Its ``archive_url`` replaces the published address.
 The archives of MM-USED and MM-USED-fallacy hold a pickle file, which can run code when it is read, so the address must be one you trust.
-The published address of UKDebates currently answers 404.
-A copy of the archive extracted into the ``UKDebates`` folder is used without any download.
+A corpus folder that already exists is used without any download.
 
 Known audio limits
 ------------------
@@ -63,6 +62,7 @@ Known audio limits
 The published timestamps of two corpora do not always match their sentences.
 MAMKit cuts the clips as published, so an audio model can read a clip without the whole sentence.
 The figures below come from a comparison of clips with automatic transcripts.
+Of the 386 clips of UKDebates, one held less than half of its sentence: ``Cameron/58.wav``, which holds other speech.
 
 Some sentences of MM-USED and MM-USED-fallacy have a time span that is too short for their words.
 In 493 of the 23,549 sentences of MM-USED, and in 318 of the 19,293 of MM-USED-fallacy, the span implies more than 8 words per second.
@@ -90,6 +90,10 @@ A loader keeps the first annotation of each utterance, even when a later one has
      - Published rows
      - Duplicates
      - Samples
+   * - UKDebates ASD
+     - 386
+     - None
+     - 386
    * - MM-USED ASD
      - 23,505
      - 11, of which 2 utterances have conflicting labels
@@ -166,6 +170,10 @@ The table counts the samples of each set after both steps, with the number of sa
      - Training
      - Validation
      - Test
+   * - UKDebates ASD, per fold
+     - 246 to 247 (0)
+     - 62 (0)
+     - 77 to 78
    * - MM-USED ASD
      - 10,877 (81)
      - 5,756 (44)
@@ -194,7 +202,7 @@ The table counts the samples of each set after both steps, with the number of sa
 The five M-Arg groups balance the support pairs.
 Only 29 of the pairs with confidence 0.85 are attacks, and 27 of them come from four recordings.
 Each test set therefore holds between 2 and 8 attack pairs, so the attack score of a single fold is unstable.
-UKDebates is not in the table, because its archive cannot be downloaded at present.
+The UKDebates folds leave out no sample, because no two sentences have the same words.
 
 A strategy of your own can call ``disjoint_split`` on three row subsets.
 The function raises an error when no training sample is left, for example in a corpus of repeated template sentences.
