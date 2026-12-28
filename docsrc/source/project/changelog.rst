@@ -4,7 +4,7 @@ Changelog
 This page lists the changes that affect results or existing code.
 It also records the splits that MAMKit no longer provides, and the reason for each removal.
 
-0.3.1 (unreleased)
+0.3.1 (2026-12-28)
 ------------------
 
 - The debate recordings of MM-USED and MM-USED-fallacy download again. YouTube requires a JavaScript runtime, so MAMKit installs ``deno`` and the default extra of ``yt-dlp``. Without them, some recordings failed with the error 403, and one failure stops the download.
