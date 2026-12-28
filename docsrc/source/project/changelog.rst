@@ -4,7 +4,7 @@ Changelog
 This page lists the changes that affect results or existing code.
 It also records the splits that MAMKit no longer provides, and the reason for each removal.
 
-0.3.0 (unreleased)
+0.3.0 (2026-12-28)
 ------------------
 
 Removed splits
