@@ -23,8 +23,8 @@ The featurizers therefore compute pretrained and MFCC features once, for every s
 Then, for each seed, in order:
 
 1. Seed Python, NumPy, and PyTorch through Lightning, and compute the splits.
-2. For each split, seed them again and fit the featurizers on the training set and transform every set.
-3. Build a fresh model from its key, and pass the fitted vocabulary to every module that defines ``load_vocabulary``.
+2. For each split, fit the featurizers on the training set and transform every set.
+3. Seed the generators again, build a fresh model from its key, and pass the fitted vocabulary to every module that defines ``load_vocabulary``.
 4. Train with early stopping on the validation loss, with ``patience`` epochs, and keep the checkpoint with the lowest validation loss.
 5. Score that checkpoint on the validation set and on the test set.
 
@@ -32,6 +32,8 @@ A split without a validation set trains for ``max_epochs`` and scores the last w
 A split without a test set is not scored on it.
 
 ``trainer_args`` go to the Lightning ``Trainer`` unchanged.
+A task trains on one device, which is the default of ``devices``, and it rejects a larger number.
+With ``limit_test_batches``, it scores only the samples that the trainer tests.
 The registered experiments set ``accelerator`` to ``auto``, ``devices`` to 1, ``accumulate_grad_batches`` to 3, and ``max_epochs`` to the value of their source.
 
 What a run writes
@@ -69,6 +71,8 @@ Class weights
 ``class_weights`` weigh the loss per class.
 ``"balanced"`` computes them from the training labels of each split, after duplicates and recurring sentences are left out.
 The weight of a class is the number of training samples divided by the number of classes and by the count of that class.
+A class without any training sample has weight 1.
+The number of classes is the output width of the model.
 The registered experiments use ``"balanced"``, except those whose paper weighs no class.
 
 Resuming a run
@@ -105,6 +109,7 @@ Some values can change between two runs, because they do not define the experime
 3. The trainer arguments ``accelerator``, ``logger``, ``log_every_n_steps``, ``enable_progress_bar``, and ``enable_model_summary``.
 
 Choose another ``save_path``, or delete ``runs.json`` to start again.
+A value that is neither JSON, a class, nor a function is compared by its ``repr``, or by its class when the ``repr`` is a memory address.
 A change in the code of a component is not detected, so delete ``runs.json`` after such a change.
 
 API

@@ -17,8 +17,8 @@ A model reads the transcript of a sentence, its audio, or both, and classifies t
 
 The corpora that MAMKit ships are political debates with aligned transcripts and recordings.
 MAMKit runs the models of the MAMKit paper on four corpora under one configuration system, one training loop, and one set of metrics.
-Every experiment of the paper is a registered task.
-Reproducing a result is therefore running one key, and comparing two models is a change of key.
+Every experiment of the paper is a registered task, so running an experiment takes one key, and comparing two models is a change of key.
+The registered experiments correct the data, the splits, and the metrics of the published ones, so their scores differ from the paper.
 
 MAMKit is built on [Cinnamon](https://nlp.unibo.it/cinnamon/).
 Corpora, split strategies, featurizers, models, and metrics are components with registered configurations.
@@ -138,6 +138,7 @@ Audio clips are downloaded and cut only for a task that reads audio.
 The published address of the UKDebates archive currently answers 404 ([#37](https://github.com/nlp-unibo/mamkit/issues/37)), so UKDebates needs a local copy or the `archive_url` of a mirror.
 A few utterances are annotated more than once, and a loader keeps the first annotation.
 No sentence of a test set occurs in the training or validation set.
+With `with_context`, the MM-USED-fallacy loader also gives a model the sentences before each sample, as the [custom model tutorial](https://nlp-unibo.github.io/mamkit/tutorials/custom-model.html) shows.
 The [datasets page](https://nlp-unibo.github.io/mamkit/reference/datasets.html) explains the splits and counts the samples and the duplicates of each corpus.
 The [changelog](https://nlp-unibo.github.io/mamkit/project/changelog.html) lists the splits that earlier versions provided.
 
@@ -151,6 +152,8 @@ The [changelog](https://nlp-unibo.github.io/mamkit/project/changelog.html) lists
 | **MM-USED-fallacy** | Macro F1, and for AFD also the F1 of the fallacious class |
 
 The [leaderboard](https://nlp-unibo.github.io/mamkit/reference/leaderboard.html) reports the results of the MAMKit paper.
+They come from earlier data, splits, and metrics, so they are not comparable with the scores of a new run.
+The experiments will be run again ([#33](https://github.com/nlp-unibo/mamkit/issues/33)).
 
 ## Contact
 

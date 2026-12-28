@@ -91,14 +91,27 @@ def fake_youtube_download(save_path, debate_ids, debate_urls):
         soundfile.write(save_path / debate / "full_audio.wav", np.zeros(16_000), 16_000)
 
 
+def test_mmused_ignores_the_clips_of_earlier_versions(mmused_root, monkeypatch):
+    # They hold folded high frequencies, and an interrupted build left some.
+    folder = mmused_root / "MMUSED"
+    for name in ("audio_clips", "audio_clips.part"):
+        (folder / name / "d1").mkdir(parents=True)
+        (folder / name / "d1" / "0.wav").write_bytes(b"old")
+    serve(monkeypatch, None, fake_youtube_download)
+    data = mmused(mmused_root, mode="audio-only").data
+    clips = [path for paths in data["speech_paths"] for path in paths]
+    assert clips
+    assert all(path.read_bytes() != b"old" for path in clips)
+
+
 def test_mmused_cuts_clips_only_when_audio_is_needed(mmused_root, monkeypatch):
     # Text-only mode downloads no audio, which #2 reported for MM-USED-fallacy.
     mmused(mmused_root)
-    assert not (mmused_root / "MMUSED" / "audio_clips").exists()
+    assert not (mmused_root / "MMUSED" / "clips").exists()
 
     serve(monkeypatch, None, fake_youtube_download)
     mmused(mmused_root, mode="audio-only")
-    clips = mmused_root / "MMUSED" / "audio_clips"
+    clips = mmused_root / "MMUSED" / "clips"
     assert sorted(p.name for p in (clips / "d1").iterdir()) == [
         "0.wav",
         "1.wav",
@@ -184,7 +197,7 @@ def test_mmused_fallacy_afd_labels_every_snippet_sentence(fallacy_root):
 
 
 def test_mmused_fallacy_context_reaches_the_dataset(fallacy_root):
-    (fallacy_root / "MMUSED-fallacy" / "audio_clips").mkdir()
+    (fallacy_root / "MMUSED-fallacy" / "clips").mkdir()
     loader = fallacy(fallacy_root, mode="text-audio", with_context=True)
     dataset = loader.dataset(loader.data)
     assert dataset.context["text"] == ["s0 s1", "s2 s3 s4"]
@@ -196,7 +209,7 @@ def test_mmused_fallacy_cuts_dialogue_and_snippet_clips(fallacy_root, monkeypatc
     fallacy(fallacy_root, task="afd")
     serve(monkeypatch, None, fake_youtube_download)
     fallacy(fallacy_root, mode="audio-only")
-    clips = fallacy_root / "MMUSED-fallacy" / "audio_clips" / "d1"
+    clips = fallacy_root / "MMUSED-fallacy" / "clips" / "d1"
     assert sorted(p.name for p in clips.iterdir()) == [f"{i}.wav" for i in range(6)]
 
 
@@ -385,13 +398,13 @@ def test_zenodo_corpora_recover_from_an_interrupted_build(
     with pytest.raises(OSError, match="interrupted"):
         build(tmp_path / "root", "audio-only")
     folder = tmp_path / "root" / corpus
-    clips = folder / "audio_clips"
+    clips = folder / "clips"
     if name in ("youtube_download", "export_clip"):
         # The corpus is complete, and only its clip folder is missing.
         assert folder.exists() and not clips.exists()
     else:
         assert not folder.exists()
-    partial = folder / "audio_clips.part"
+    partial = folder / "clips.part"
     kept = {
         path.relative_to(partial): path.stat().st_mtime_ns
         for path in partial.glob("*/*.wav")
@@ -404,8 +417,8 @@ def test_zenodo_corpora_recover_from_an_interrupted_build(
     assert len(data) == len(expected)
     assert sorted(p.relative_to(clips).as_posix() for p in clips.rglob("*.wav")) == (
         sorted(
-            p.relative_to(tmp_path / "clean" / corpus / "audio_clips").as_posix()
-            for p in (tmp_path / "clean" / corpus / "audio_clips").rglob("*.wav")
+            p.relative_to(tmp_path / "clean" / corpus / "clips").as_posix()
+            for p in (tmp_path / "clean" / corpus / "clips").rglob("*.wav")
         )
     )
     # A retried clip build keeps the clips that the failed build already cut.

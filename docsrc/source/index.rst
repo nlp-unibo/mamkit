@@ -5,7 +5,8 @@ A comprehensive toolkit for multimodal argument mining.
 
 Multimodal argument mining (MAM) studies arguments in speech, where a model reads the transcript of a sentence, its audio, or both.
 MAMKit ships four corpora of political debates, five tasks, and the models of the MAMKit paper, under one configuration system and one training loop.
-Every published experiment is a registered task, so reproducing a result is running one key.
+Every published experiment is a registered task, so running it takes one key.
+The registered experiments correct the data, the splits, and the metrics of the published ones, so their scores differ from the papers.
 
 .. code-block:: console
 

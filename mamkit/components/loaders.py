@@ -206,7 +206,7 @@ class USDebates(DownloadedLoader):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.audio_path = self.data_path.joinpath("audio_recordings")
-        self.clips_path = self.data_path.joinpath("audio_clips")
+        self.clips_path = self.data_path.joinpath("clips")
         self.dataset_path = self.data_path.joinpath("dataset.pkl")
 
         if self.needs_audio:

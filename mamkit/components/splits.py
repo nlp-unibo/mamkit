@@ -9,7 +9,7 @@ sentence of a test set also occurs in the training or validation set.
 
 import json
 import logging
-import re
+import unicodedata
 from itertools import chain, compress
 from pathlib import Path
 from typing import Iterable, List, NamedTuple, Optional
@@ -27,9 +27,14 @@ class Split(NamedTuple):
     test: Optional[MAMDataset]
 
 
-def words(text: str) -> str:
-    """``text`` without case and punctuation."""
-    return " ".join(re.findall(r"\w+", text.casefold()))
+def words(text: Optional[str]) -> str:
+    """``text`` without case and punctuation, or an empty string without a text."""
+    if not isinstance(text, str):
+        return ""
+    # Letters, marks, and numbers. A mark is a part of its letter, such as a
+    # vowel sign in Devanagari.
+    kept = (c if unicodedata.category(c)[0] in "LMN" else " " for c in text.casefold())
+    return " ".join("".join(kept).split())
 
 
 def disjoint_split(
@@ -44,7 +49,7 @@ def disjoint_split(
     training row when the validation or the test set does. The test set keeps
     every row, so its scores stay comparable. Case and punctuation do not count.
     A pair is left out when either of its sentences recurs. The context of a
-    sample is not compared.
+    sample and a text without any word, such as a missing one, are not compared.
     """
     columns = [
         side["text"] for side in sides(loader.columns()["inputs"]) if "text" in side
@@ -56,7 +61,7 @@ def disjoint_split(
             continue
         if rows.empty:
             raise ValueError(f"The {name} set has no rows")
-        texts = [set(map(words, row)) for row in rows[columns].to_numpy()]
+        texts = [set(map(words, row)) - {""} for row in rows[columns].to_numpy()]
         kept = [held_out.isdisjoint(row) for row in texts]
         if not any(kept):
             raise ValueError(f"Every {name} row recurs in the sets held out from it")

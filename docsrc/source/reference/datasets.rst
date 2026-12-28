@@ -42,6 +42,7 @@ It cuts each clip with ``clip_buffer`` seconds before and after the sentence, 2 
 The clips of each buffer are built in a folder of their own.
 The identifier of a pair names its two sentences, so a sentence that is said more than once gets the clip of the right occurrence.
 ``MMUSED`` and ``MMUSEDFallacy`` convert each debate recording to mono at 16 kHz when they download it, and cut their clips from it.
+The clips are in the folder ``clips``.
 The audio featurizers resample any other rate when they read a clip.
 ``Toy`` is a synthetic text corpus that checks a setup without any download.
 
@@ -129,6 +130,7 @@ Second, no two sets share a sentence, even when it is said in two debates.
 A training sample is left out when its words occur in the validation or test set.
 A validation sample is left out when its words occur in the test set.
 Case and punctuation do not count, and a pair is left out when either of its sentences recurs.
+A transcript that is missing or holds no word is not compared.
 The test set keeps every sample.
 ``disjoint_split`` applies this rule for every strategy.
 
@@ -143,7 +145,7 @@ The table counts the samples of each set after both steps, with the number of sa
      - Validation
      - Test
    * - MM-USED ASD
-     - 10,876 (82)
+     - 10,877 (81)
      - 5,756 (44)
      - 6,736
    * - MM-USED ACC

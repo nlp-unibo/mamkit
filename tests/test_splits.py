@@ -17,6 +17,7 @@ from mamkit.components.splits import (
     FoldFiles,
     LeaveOneDialogueOut,
     disjoint_split,
+    words,
 )
 from mamkit.configurations.splits import (
     ALL_TRAIN_SPLIT,
@@ -112,6 +113,19 @@ def test_recurring_sentences_stay_only_in_the_later_set():
     split = disjoint_split(loader, data[:3], data[3:5], data[5:])
     # Case and punctuation do not count, and the test set keeps every row.
     assert split == (["we vote"], ["taxes rise!"], ["yes", "hello"])
+
+
+@pytest.mark.parametrize("missing", ["", " ", None, float("nan"), "..."])
+def test_missing_transcripts_do_not_count_as_one_recurring_sentence(missing):
+    loader = Dialogues(["a", "b", "c"], [missing] * 3)
+    split = DialogueFolds([["a"], ["b"], ["c"]])(loader)[0]
+    assert split == (["c"], ["b"], ["a"])
+
+
+def test_vowel_signs_distinguish_two_sentences():
+    # They are marks, not letters, so a comparison of letters alone drops them.
+    assert words("की") != words("का")
+    assert words("Yes, it's 5%.") == "yes it s 5"
 
 
 def test_a_pair_is_left_out_when_either_sentence_recurs(tmp_path):

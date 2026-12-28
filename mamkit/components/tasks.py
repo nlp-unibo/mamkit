@@ -1,5 +1,6 @@
 """The task that trains and scores one experiment over seeds and splits."""
 
+import copy
 import json
 import logging
 from functools import partial
@@ -22,20 +23,33 @@ from mamkit.utility.data import complete_file
 
 
 def plain(value):
-    """A JSON form of a key, or the class name of any other object."""
+    """A JSON form of a value that JSON does not have.
+
+    A class or a function gives its import path, and an object its ``repr``. An
+    object whose ``repr`` is a memory address, which changes between two runs,
+    gives the import path of its class.
+    """
     if isinstance(value, RegistrationKey):
         return value.to_dict()
-    return f"{type(value).__module__}.{type(value).__qualname__}"
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=repr)
+    text = repr(value)
+    if hasattr(value, "__qualname__"):
+        text = f"{value.__module__}.{value.__qualname__}"
+    elif " at 0x" in text:
+        text = f"{type(value).__module__}.{type(value).__qualname__}"
+    return text
 
 
 def balanced_weights(labels: List[int], classes: int) -> List[float]:
     """The weight ``n / (classes * count)`` of each class over ``n`` labels.
 
-    A class that ``labels`` never hold has weight 0, since no model learns it.
+    A class that ``labels`` never hold has weight 1. It never weighs the training
+    loss, and a weight of 0 gives NaN on a validation batch of that class alone.
     """
     counts = np.bincount(labels, minlength=classes)
     weights = len(labels) / (classes * np.maximum(counts, 1))
-    return np.where(counts > 0, weights, 0.0).tolist()
+    return np.where(counts > 0, weights, 1.0).tolist()
 
 
 def predictions_table(runs: List[Dict]) -> pd.DataFrame:
@@ -69,11 +83,11 @@ class Task:
     ``run`` builds the featurizers once, so the features that a pretrained
     model or MFCCs compute are shared by every seed and split. For each seed
     and split, it refits the featurizers on the training set, builds a fresh
-    model, and trains with early stopping on the validation loss. It scores
-    the best checkpoint on the validation and test sets. A split without a
-    validation set trains for the configured epochs and scores the last
-    weights. ``text`` and ``audio`` name the featurizer of each modality that
-    the model reads.
+    model, and trains it on one device with early stopping on the validation
+    loss. It scores the best checkpoint on the validation and test sets. A
+    split without a validation set trains for the configured epochs and scores
+    the last weights. ``text`` and ``audio`` name the featurizer of each
+    modality that the model reads.
 
     ``class_weights`` weigh the loss per class. ``"balanced"`` computes them from
     the training labels of each split.
@@ -137,13 +151,13 @@ class Task:
         self,
         split,
         featurizers: Dict[str, features.Featurizer],
-        class_weights: Optional[List[float]],
+        seed: int,
         folder: Optional[Path],
     ) -> Dict[str, Dict]:
         """Trains one model on one split and returns its predictions.
 
         The validation set and the test set each give the loss, and the row, the
-        label, and the predicted class of every sample.
+        label, and the predicted class of every sample that the trainer tests.
         """
         features.fit(split.train, featurizers)
         sets = {
@@ -156,11 +170,23 @@ class Task:
             featurizer.clear()
             model_inputs.update(featurizer.model_inputs())
 
+        # Loading a pretrained featurizer draws random numbers, and a resumed run
+        # does not load it in the same split as an uninterrupted one.
+        L.seed_everything(seed)
         model = Registry.from_key(self.model)
         if model_inputs:
             for module in model.modules():
                 if hasattr(module, "load_vocabulary"):
                     module.load_vocabulary(**model_inputs)
+
+        collate = partial(features.collate, featurizers=featurizers)
+        class_weights = self.class_weights
+        if class_weights == "balanced":
+            # The training labels can lack a class, so the model gives their number.
+            batch, _ = collate([sets["train"][0]])
+            with th.no_grad():
+                classes = copy.deepcopy(model).eval()(batch).shape[-1]
+            class_weights = balanced_weights(split.train.labels, classes)
 
         module = MAMKitLightningModel(
             model,
@@ -170,7 +196,6 @@ class Task:
             optimizer_args=self.optimizer_args,
             metrics=Registry.from_keys(self.metrics),
         )
-        collate = partial(features.collate, featurizers=featurizers)
         loaders = {
             name: DataLoader(
                 dataset,
@@ -199,8 +224,15 @@ class Task:
             )
             checkpoint = "best" if validates else None
         trainer = L.Trainer(
-            **self.trainer_args, callbacks=callbacks, default_root_dir=folder
+            **{"devices": 1, **self.trainer_args},
+            callbacks=callbacks,
+            default_root_dir=folder,
         )
+        if trainer.num_devices * trainer.num_nodes > 1:
+            raise ValueError(
+                "A task trains on one device, because each device would predict "
+                "only a part of the test set. Set devices to 1 in trainer_args"
+            )
         trainer.fit(module, loaders["train"], loaders.get("validation"))
 
         outputs = {}
@@ -209,10 +241,12 @@ class Task:
                 [logged] = trainer.test(
                     module, loaders[name], ckpt_path=checkpoint, verbose=False
                 )
+                # A trainer with limit_test_batches tests only the first samples.
+                size = len(module.predictions)
                 outputs[name] = {
                     "loss": logged["test_loss"],
-                    "row": sets[name].rows,
-                    "label": sets[name].labels,
+                    "row": sets[name].rows[:size],
+                    "label": sets[name].labels[:size],
                     "prediction": module.predictions,
                 }
         return outputs
@@ -357,7 +391,6 @@ class Task:
         loader = Registry.from_key(self.loader)
         strategy = Registry.from_key(self.split)
         featurizers = self.featurizers()
-        classes = 1 + int(loader.data[loader.columns()["label"]].max())
         runs = []
         for seed in self.seeds:
             L.seed_everything(seed)
@@ -365,15 +398,10 @@ class Task:
                 run = finished.get((seed, index))
                 if run is None:
                     logging.info(f"Seed {seed}, split {index}")
-                    # A resumed split draws the same numbers as an uninterrupted one.
-                    L.seed_everything(seed)
-                    weights = self.class_weights
-                    if weights == "balanced":
-                        weights = balanced_weights(split.train.labels, classes)
                     folder = None
                     if self.save_path is not None:
                         folder = self.folder.joinpath(f"seed-{seed}_split-{index}")
-                    outputs = self.train(split, featurizers, weights, folder)
+                    outputs = self.train(split, featurizers, seed, folder)
                     run = {"seed": seed, "split": index, **outputs}
                     finished[seed, index] = run
                     if self.save_path is not None:

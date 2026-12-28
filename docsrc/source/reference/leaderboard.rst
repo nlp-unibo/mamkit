@@ -10,7 +10,8 @@ The registered experiments report macro F1, so their scores are not comparable w
 
 The values also predate the corrections of version 0.2.0 and later, such as the audio masks and the M-Arg clips.
 The M-Arg folds and the MM-USED-fallacy folds have also been replaced.
-A new run can therefore give different values, and :doc:`../project/changelog` lists the changes.
+No column is therefore comparable with a new run, and :doc:`../project/changelog` lists the changes.
+The experiments will be run again, and this page will then show the new values (`#33 <https://github.com/nlp-unibo/mamkit/issues/33>`_).
 
 The tasks are argumentative sentence detection (ASD), argumentative relation classification (ARC), argumentative component classification (ACC), and argumentative fallacy classification (AFC).
 

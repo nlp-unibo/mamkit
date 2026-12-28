@@ -73,7 +73,7 @@ This file records call relations and module dependencies of the `mamkit` package
 1. `Task.run` builds the loader and the split strategy with `Registry.from_key`, seeds Lightning, and calls `Task.train` once per seed and split. With a `save_path`, it first calls `Task.finished_runs`, which reads `runs.json` and compares its description with `Task.description` through `differences`, and it skips the runs found there. It calls `Task.save` after each new run. `Task.folder` names the folder of these files. `Task.results` calls `Task.score` on the predictions of each run, and on those of each seed together.
 2. `Task.run` builds one featurizer per modality with `Registry.from_key` and passes them to every `Task.train` call. `Task.train` calls `features.fit`, `features.transform`, and `features.collate`.
 3. `Task.train` builds the model with `Registry.from_key`. Then it passes the featurizer `model_inputs` to `load_vocabulary`, which `TextBiLSTM` defines.
-4. `Task.train` wraps the model in `MAMKitLightningModel`, calls `Trainer.fit` and `Trainer.test`, and returns `MAMKitLightningModel.predictions`. `Task.run` calls `balanced_weights` on the training labels of each split.
+4. `Task.train` wraps the model in `MAMKitLightningModel`, calls `Trainer.fit` and `Trainer.test`, and returns `MAMKitLightningModel.predictions`. It calls `balanced_weights` on the training labels, with the output width of the model as the number of classes.
 
 `MAMKitLightningModel` calls `import_path` to resolve its loss and optimizer. `Classifier`, `Ensemble`, and `Concat` call `Registry.from_keys` on their child components. A configuration can therefore name a child by its key.
 

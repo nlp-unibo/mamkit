@@ -36,11 +36,12 @@ Data
 - M-Arg pairs read the clips that their identifier names. The clips were chosen by the first sentence with the same text, which was the wrong one for 433 of the 2,443 pairs with confidence 0.85.
 - MM-USED-fallacy AFC runs again. It failed on the 1,931 rows without a fallacy.
 - MM-USED-fallacy AFD labels those rows 0. They were labelled as fallacies, so 2,160 of the 2,175 test sentences of the shared task were positive instead of 229.
-- The loaders have no ``sample_rate`` parameter. MM-USED and MM-USED-fallacy recordings are converted to mono at 16 kHz when they are downloaded. Earlier versions converted each clip without a low-pass filter, which folds the sound above 8 kHz into the speech. Delete the folder ``audio_clips`` to build the clips again.
+- The loaders have no ``sample_rate`` parameter. MM-USED and MM-USED-fallacy recordings are converted to mono at 16 kHz when they are downloaded. Earlier versions converted each clip without a low-pass filter, which folds the sound above 8 kHz into the speech. The new clips are in the folder ``clips``, so the first audio task downloads the recordings and cuts them again. The folders ``audio_clips`` and ``audio_clips.part`` are no longer read and can be deleted.
 - ``MMUSED_FALLACY_DIALOGUE_FOLDS_SPLIT`` is a new split with five folds, whose test sets hold all six fallacies.
 - With ``with_context``, MM-USED-fallacy gives the previous sentences to the model, under ``"context"`` in each batch. Earlier versions used them only for the vocabulary.
 
-Results on M-Arg audio, on AFC, and on AFD are therefore not comparable with those of earlier versions.
+Results on M-Arg, AFC, and AFD are therefore not comparable with those of earlier versions.
+Results on MM-USED also change, because its training sets, its clips, and the class weights of ASD differ.
 
 Tasks
 ~~~~~
@@ -52,9 +53,11 @@ Tasks
 - The UKDebates experiment of MM-BERT has HuBERT and WavLM variants, as on the other corpora.
 - A task with a ``save_path`` stores the predictions of each seed and split as soon as they are known, and resumes from them. Other metrics are computed from the saved predictions, without training.
 - The results also hold a pooled score per seed, over the predictions of all its splits. ``predictions.csv`` holds every prediction.
-- ``class_weights`` accepts ``"balanced"``, which computes the weights from each training set. The registered experiments use it. Their numbers came from earlier versions of the corpora and also counted the test samples.
+- ``class_weights`` accepts ``"balanced"``, which computes the weights from each training set. The registered experiments use it, except those whose paper weighs no class: MM-USED ACC, and the MM-USED ASD ``bilstm-mfcc`` of Mancini et al. (2022). The earlier numbers came from earlier versions of the corpora and also counted the test samples.
 - The checkpoint and the logs of each seed and split are in a folder of their own.
 - The HuBERT and WavLM variants of an experiment write to folders of their own. They overwrote the results of the wav2vec 2.0 experiment.
+- A task trains on one device by default and rejects more, because each device would predict only a part of the test set.
+- The encoders accept a sample without any valid position, which is how a batch holds an empty context.
 - Each split starts from its seed. Earlier versions seeded once per seed, so a split depended on the ones before it.
 
 Code

@@ -22,14 +22,11 @@ from playwright.sync_api import sync_playwright
 import mamkit
 from mamkit.configurations.experiments.toy import TOY_TASK
 
-ROOT = Path(__file__).resolve().parents[2]
-SLIDES = Path(__file__).with_name("film.html")
-FPS, WORKERS = 30, 4
-
 
 def facts() -> dict:
     """The numbers that the slides show."""
-    tutorial = ROOT / "docsrc" / "source" / "tutorials" / "custom-corpus.rst"
+    docs = Path(__file__).resolve().parents[1]
+    tutorial = docs / "source" / "tutorials" / "custom-corpus.rst"
     scores = re.findall(
         r"^ +(text-only|audio-only|text-audio) +([\d.]+) ± ([\d.]+)$",
         tutorial.read_text("utf-8"),
@@ -41,18 +38,18 @@ def facts() -> dict:
     return {"scores": scores, "experiments": len(set(tasks) - {TOY_TASK})}
 
 
-def draw(worker: int, data: dict, folder: Path):
-    """Saves every ``WORKERS``-th second of the film as one image per frame."""
+def draw(worker: int, workers: int, fps: int, data: dict, folder: Path):
+    """Saves every ``workers``-th second of the film as one image per frame."""
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 1920, "height": 1080})
-        page.goto(SLIDES.as_uri(), wait_until="networkidle")
+        page.goto(Path(__file__).resolve().with_name("film.html").as_uri(), wait_until="networkidle")
         page.evaluate("load", data)
         previous, image = None, None
-        for frame in range(round(page.evaluate("TOTAL") * FPS)):
-            if frame // FPS % WORKERS != worker:
+        for frame in range(round(page.evaluate("TOTAL") * fps)):
+            if frame // fps % workers != worker:
                 continue
-            state = page.evaluate("render", frame / FPS)
+            state = page.evaluate("render", frame / fps)
             # A slide at rest gives the same picture in every frame.
             if state != previous:
                 image, previous = page.screenshot(), state
@@ -64,7 +61,7 @@ def draw(worker: int, data: dict, folder: Path):
 
 def record(timing: dict, folder: Path) -> Path:
     """Places a falling and a rising clip of the tutorial corpus in the film."""
-    sys.path.insert(0, str(ROOT / "examples"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
     from spoken_claims.components.loaders import SpokenClaims
 
     corpus = SpokenClaims(
@@ -85,14 +82,18 @@ def record(timing: dict, folder: Path) -> Path:
     return path
 
 
-def main(video: Path):
+def main(video: Path, fps: int = 30, workers: int = 4):
     data = facts()
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
-        with ThreadPoolExecutor(WORKERS) as pool:
-            timings = list(pool.map(lambda w: draw(w, data, folder), range(WORKERS)))
+        with ThreadPoolExecutor(workers) as pool:
+            drawn = [
+                pool.submit(draw, worker, workers, fps, data, folder)
+                for worker in range(workers)
+            ]
+            timings = [part.result() for part in drawn]
         sound = record(timings[0], folder)
-        command = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS)]
+        command = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps)]
         command += ["-i", str(folder / "%05d.png"), "-i", str(sound)]
         command += ["-vf", "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p"]
         command += ["-c:v", "libx264", "-crf", "16", "-preset", "fast"]

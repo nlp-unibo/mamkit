@@ -10,12 +10,18 @@ from cinnamon.registry import Registry
 from lightning.pytorch.loggers import CSVLogger
 from torchmetrics.classification import MulticlassF1Score
 
+from mamkit.components import features
 from mamkit.components.encoders import TextBiLSTM
 from mamkit.components.lightning import MAMKitLightningModel, import_path
 from mamkit.components.loaders import Toy
 from mamkit.components.splits import ColumnSplit
-from mamkit.components.tasks import Task, balanced_weights
-from mamkit.configurations.experiments.toy import TOY_LOADER, TOY_TASK, TOY_TEXT_BILSTM
+from mamkit.components.tasks import Task, balanced_weights, plain
+from mamkit.configurations.experiments.toy import (
+    TOY_CLASSIFIER,
+    TOY_LOADER,
+    TOY_TASK,
+    TOY_TEXT_BILSTM,
+)
 from mamkit.configurations.metrics import BINARY_F1
 from mamkit.configurations.splits import ALL_TRAIN_SPLIT
 
@@ -52,7 +58,11 @@ def test_toy_task_trains_and_scores_every_split(registry, tmp_path):
 def test_balanced_weights_give_every_class_the_same_total():
     assert balanced_weights([0, 0, 0, 1], 2) == pytest.approx([4 / 6, 4 / 2])
     # No training sample shows the third class.
-    assert balanced_weights([0, 0, 0, 1], 3) == pytest.approx([4 / 9, 4 / 3, 0])
+    weights = balanced_weights([0, 0, 0, 1], 3)
+    assert weights == pytest.approx([4 / 9, 4 / 3, 1])
+    # A validation batch can hold that class alone.
+    loss = th.nn.CrossEntropyLoss(weight=th.tensor(weights))
+    assert loss(th.zeros(1, 3), th.tensor([2])).isfinite()
 
 
 @pytest.fixture
@@ -111,17 +121,65 @@ def test_a_resumed_run_says_what_it_found(two_seeds, tmp_path, caplog):
 
 def test_class_weights_follow_the_training_set(two_seeds, monkeypatch):
     seen = []
-    train = Task.train
+    init = MAMKitLightningModel.__init__
 
-    def record(self, split, featurizers, weights, folder):
-        seen.append((split.train.labels, weights))
-        return train(self, split, featurizers, weights, folder)
+    def record(self, *args, **kwargs):
+        seen.append(kwargs["class_weights"])
+        init(self, *args, **kwargs)
 
-    monkeypatch.setattr(Task, "train", record)
-    two_seeds(seeds=[1], class_weights="balanced").run()
-    [(labels, weights)] = seen
-    assert weights == balanced_weights(labels, 2)
-    assert weights[0] != weights[1]
+    monkeypatch.setattr(MAMKitLightningModel, "__init__", record)
+    task = two_seeds(seeds=[1], class_weights="balanced")
+    task.run()
+    [split] = Registry.from_key(task.split)(Registry.from_key(task.loader))
+    assert seen == [balanced_weights(split.train.labels, 2)]
+    assert seen[0][0] != seen[0][1]
+
+
+def test_class_weights_cover_a_class_that_the_corpus_lacks(two_seeds, monkeypatch):
+    classifier = Registry.retrieve_configuration(TOY_CLASSIFIER)
+    monkeypatch.setattr(classifier, "head", [3])
+    task = two_seeds(seeds=[1], class_weights="balanced")
+    assert "f1" in task.run()["test"]
+
+
+def test_a_featurizer_that_draws_numbers_does_not_change_the_scores(
+    two_seeds, tmp_path, monkeypatch
+):
+    # A pretrained model draws numbers when it loads, which happens in the first
+    # split of a run, so in another split of a resumed run.
+    expected = two_seeds(save_path=tmp_path / "quiet").run()
+    transform = features.transform
+    monkeypatch.setattr(
+        features, "transform", lambda *args: th.rand(7) is None or transform(*args)
+    )
+    assert two_seeds(save_path=tmp_path / "loud").run() == expected
+
+
+def test_a_limited_test_set_scores_the_samples_it_predicts(two_seeds, tmp_path):
+    task = two_seeds(seeds=[1])
+    task.trainer_args["limit_test_batches"] = 2
+    task.run()
+    table = pd.read_csv(tmp_path / "predictions.csv")
+    data = Registry.from_key(task.loader).data
+    assert set(table.groupby("set").size()) == {2 * task.batch_size}
+    assert list(data.label[table.row]) == list(table.label)
+
+
+def test_several_devices_are_rejected_before_training(two_seeds, tmp_path):
+    task = two_seeds()
+    task.trainer_args["devices"] = 2
+    with pytest.raises(ValueError, match="one device"):
+        task.run()
+    assert not (tmp_path / "runs.json").exists()
+
+
+def test_values_without_a_json_form_are_told_apart():
+    distinct = [th.nn.ReLU, th.nn.Tanh, Path("a"), Path("b"), th.float16, th.float32]
+    distinct += [import_path, balanced_weights]
+    assert len({plain(value) for value in distinct}) == len(distinct)
+    assert plain({"b", "a"}) == ["a", "b"]
+    # An address differs in the next run, so the class stands for the object.
+    assert plain(object()) == plain(object()) == "builtins.object"
 
 
 def test_predictions_name_the_rows_of_the_corpus(two_seeds, tmp_path):
