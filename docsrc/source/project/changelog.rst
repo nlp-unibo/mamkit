@@ -10,6 +10,7 @@ It also records the splits that MAMKit no longer provides, and the reason for ea
 - The debate recordings of MM-USED and MM-USED-fallacy download again. YouTube requires a JavaScript runtime, so MAMKit installs ``deno`` and the default extra of ``yt-dlp``. Without them, some recordings failed with the error 403, and one failure stops the download.
 - Each recording waits 5 to 10 seconds before its download, because YouTube blocks a client that sends too many requests.
 - A corpus archive has 60 seconds to answer instead of 5. Zenodo is often slower than 5 seconds, which stopped the download of MM-USED and MM-USED-fallacy.
+- UKDebates downloads again, from `Zenodo <https://doi.org/10.5281/zenodo.25722319>`_. Its previous address answers 404. The archive has the same layout, and the folds of Mancini et al. (2022) cover its 386 sentences.
 - The documentation of the corpora reports the clips that do not hold their whole sentence.
 
 0.3.0 (2026-12-28)

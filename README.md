@@ -127,7 +127,7 @@ The [models page](https://nlp-unibo.github.io/mamkit/models/index.html) describe
 
 | Corpus | Source | Tasks | Size | Splits |
 |---|---|---|---|---|
-| **UKDebates** | [Lippi and Torroni, 2016](https://doi.org/10.1145/2850417) | ASD | 386 sentences from the 2015 UK Prime Ministerial debate | Folds of Mancini et al. (2022) |
+| **UKDebates** | [Lippi and Torroni, 2016](https://doi.org/10.1609/aaai.v30i1.10384) | ASD | 386 sentences from the 2015 UK Prime Ministerial debate | Folds of Mancini et al. (2022) |
 | **M-Arg** | [Mestre et al., ArgMining 2021](https://doi.org/10.18653/v1/2021.argmining-1.8) | ARC | 4,104 sentence pairs from the 2020 US presidential debates, of which 2,443 have an agreement confidence of at least 85% | Five folds that never divide a recording |
 | **MM-USED** | [Mancini et al., ArgMining 2022](https://aclanthology.org/2022.argmining-1.15) | ASD, ACC | 23,505 sentences for ASD and 18,521 for ACC, from 38 US presidential debates aired from 1960 to 2012 | Fixed training, validation, and test sets |
 | **MM-USED-fallacy** | [Mancini et al., EACL 2024](https://aclanthology.org/2024.eacl-short.16) | AFC, AFD | 1,457 fallacious snippets for AFC and 19,293 sentences for AFD, from 37 debates aired from 1960 to 2024 | Five folds of whole debates for AFC, and the MM-ArgFallacy 2025 test set for AFD |
@@ -135,7 +135,6 @@ The [models page](https://nlp-unibo.github.io/mamkit/models/index.html) describe
 The alignment of MM-USED and MM-USED-fallacy was refined after their publication, so their sample counts differ from the original papers.
 Each corpus is downloaded on first use.
 Audio clips are downloaded and cut only for a task that reads audio.
-The published address of the UKDebates archive currently answers 404 ([#37](https://github.com/nlp-unibo/mamkit/issues/37)), so UKDebates needs a local copy or the `archive_url` of a mirror.
 A few utterances are annotated more than once, and a loader keeps the first annotation.
 No sentence of a test set occurs in the training or validation set.
 With `with_context`, the MM-USED-fallacy loader also gives a model the sentences before each sample, as the [custom model tutorial](https://nlp-unibo.github.io/mamkit/tutorials/custom-model.html) shows.
